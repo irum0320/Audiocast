@@ -53,10 +53,10 @@ final class NowPlayingManager {
         if let album = nowPlaying?.album, !album.isEmpty {
             info[MPMediaItemPropertyAlbumTitle] = album
         }
-        MPNowPlayingInfoCenter.shared().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     func clear() {
-        MPNowPlayingInfoCenter.shared().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 }
