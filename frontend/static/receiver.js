@@ -200,7 +200,8 @@
     codec = newCodec;
     if (newBitrate) bitrate = newBitrate;
     if (playbackEngine === "http" && listening) {
-      $("codec-pill").textContent = "HTTP AAC 256k";
+      const supportsHls = Boolean(httpAudio?.canPlayType("application/vnd.apple.mpegurl"));
+      $("codec-pill").textContent = supportsHls ? "HLS AAC 256k" : "HTTP AAC 256k";
     } else {
       $("codec-pill").textContent = newCodec === "pcm" ? "LOSSLESS PCM" : `OPUS ${Math.round((bitrate || 128000) / 1000)}k`;
     }
@@ -298,20 +299,39 @@
     }
   }, 2000);
 
+  if (httpAudio) {
+    httpAudio.addEventListener("error", () => {
+      if (listening && playbackEngine === "http") {
+        $("conn-status").textContent = "HLS/AAC 스트림 오류 — 다시 시도해 주세요";
+        stopListening();
+      }
+    });
+  }
+
   async function startListening() {
     lastSeq = null;
     if (playbackEngine === "http") {
       send({ type: "listen", enabled: false });
-      httpAudio.src = `/stream.aac?t=${Date.now()}`;
+      const supportsHls = Boolean(httpAudio.canPlayType("application/vnd.apple.mpegurl"));
+      httpAudio.src = supportsHls ? `/hls/live.m3u8?t=${Date.now()}` : `/stream.aac?t=${Date.now()}`;
       httpAudio.volume = Number($("local-vol").value) / 100;
-      await httpAudio.play();
+      httpAudio.load();
+      try {
+        await httpAudio.play();
+      } catch (err) {
+        $("conn-status").textContent = `재생 실패: ${err?.message || "다시 탭해 주세요"}`;
+        stopListening();
+        return;
+      }
       listening = true;
-      $("codec-pill").textContent = "HTTP AAC 256k";
-      $("stat-buf").textContent = "iOS AV";
+      $("conn-status").textContent = supportsHls ? "HLS 백그라운드 스트리밍 중" : "HTTP AAC 스트리밍 중";
+      $("codec-pill").textContent = supportsHls ? "HLS AAC 256k" : "HTTP AAC 256k";
+      $("stat-buf").textContent = supportsHls ? "iOS HLS" : "HTTP";
     } else {
       await ensureAudioStarted();
       listening = true;
       send({ type: "listen", enabled: true });
+      $("conn-status").textContent = "PC와 연결됨 (초저지연)";
       updateCodecUi(codec, bitrate);
     }
     $("listen-btn").classList.add("playing");

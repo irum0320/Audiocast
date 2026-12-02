@@ -13,6 +13,7 @@ import av
 import numpy as np
 import pyaudiowpatch as pyaudio
 
+from .hls import LiveHlsMuxer
 from .protocol import (
     LATENCY_PRESETS,
     VALID_CODECS,
@@ -110,6 +111,7 @@ class AudioEngine:
 
         self._listeners: set[Callable[[bytes], Awaitable[None] | None]] = set()
         self._aac_listeners: set[Callable[[bytes], Awaitable[None] | None]] = set()
+        self.hls = LiveHlsMuxer()
         self._pump_task: asyncio.Task[None] | None = None
         self._running = False
 
@@ -526,6 +528,12 @@ class AudioEngine:
                                     pass
                     except Exception as exc:
                         log.warning("AAC encode error: %s", exc)
+
+                if self.hls.is_active:
+                    try:
+                        self.hls.push_pcm(pcm)
+                    except Exception as exc:
+                        log.warning("HLS mux error: %s", exc)
             else:
                 self._levels = (0.0, 0.0)
 

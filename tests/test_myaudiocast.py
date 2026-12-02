@@ -189,6 +189,30 @@ class TestServerIntegration(AioHTTPTestCase):
             self.assertEqual(chunk[0], 0xFF)
         await task
 
+    async def test_hls_playlist_and_segment_range(self) -> None:
+        m3u8 = await self.client.get("/hls/live.m3u8")
+        self.assertEqual(m3u8.status, 200)
+        self.assertIn("application/vnd.apple.mpegurl", m3u8.headers.get("Content-Type", ""))
+        body = await m3u8.text()
+        self.assertIn("#EXTM3U", body)
+        seg_lines = [ln.strip() for ln in body.splitlines() if ln.strip().startswith("/hls/seg_")]
+        self.assertGreaterEqual(len(seg_lines), 2)
+
+        seg_path = seg_lines[0]
+        full = await self.client.get(seg_path)
+        self.assertEqual(full.status, 200)
+        self.assertIn("video/mp2t", full.headers.get("Content-Type", ""))
+        full_bytes = await full.read()
+        self.assertGreater(len(full_bytes), 188)
+        self.assertEqual(full_bytes[0], 0x47)
+
+        ranged = await self.client.get(seg_path, headers={"Range": "bytes=0-1"})
+        self.assertEqual(ranged.status, 206)
+        self.assertTrue(ranged.headers.get("Content-Range", "").startswith("bytes 0-1/"))
+        ranged_bytes = await ranged.read()
+        self.assertEqual(len(ranged_bytes), 2)
+        self.assertEqual(ranged_bytes, full_bytes[:2])
+
 
 if __name__ == "__main__":
     unittest.main()
