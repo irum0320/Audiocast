@@ -23,17 +23,17 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .game: return "Game"
-        case .auto: return "Auto"
-        case .music: return "Music"
+        case .game: return "게임"
+        case .auto: return "자동"
+        case .music: return "음악"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .game: return "~8ms"
-        case .auto: return "~20ms"
-        case .music: return "~70ms"
+        case .game: return "반응속도 최우선"
+        case .auto: return "영상·일상 추천"
+        case .music: return "끊김 방지·외부망"
         }
     }
 

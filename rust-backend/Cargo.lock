@@ -570,6 +570,7 @@ dependencies = [
  "bytes",
  "fdk-aac",
  "futures-util",
+ "if-addrs",
  "mdns-sd",
  "opus-rs",
  "parking_lot",

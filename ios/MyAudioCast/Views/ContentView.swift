@@ -66,7 +66,7 @@ struct ContentView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Text("\(client.transport == .udp ? "UDP" : "TCP") · \(client.codec == .pcm ? "PCM" : "OPUS \(client.bitrate / 1000)k")")
+            Text("\(client.isUsingTunnel ? "WSS" : ((client.transport == .udp && !client.tcpFallbackActive) ? "UDP" : "TCP")) · \(client.codec == .pcm ? "PCM" : "OPUS \(client.bitrate / 1000)k")")
                 .font(.caption2.bold().monospaced())
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -135,9 +135,27 @@ struct ContentView: View {
                 }
             }
 
+            if !client.savedLanEndpoint.isEmpty || !client.savedTailscaleEndpoint.isEmpty || !client.savedPublicUrl.isEmpty {
+                HStack(spacing: 6) {
+                    if !client.savedLanEndpoint.isEmpty {
+                        endpointPill(title: "🏠 Wi-Fi", target: client.savedLanEndpoint)
+                    }
+                    if !client.savedTailscaleEndpoint.isEmpty {
+                        endpointPill(title: "🔒 Tailscale", target: client.savedTailscaleEndpoint)
+                    }
+                    if !client.savedPublicUrl.isEmpty {
+                        endpointPill(title: "🌐 외부 5G", target: client.savedPublicUrl)
+                    }
+                }
+            }
+
             HStack(spacing: 8) {
-                TextField("PC IP (예: 192.168.0.9)", text: $client.host)
-                    .keyboardType(.decimalPad)
+                TextField("PC IP · Tailscale IP · 5G 터널 URL", text: $client.host)
+                    .keyboardType(.URL)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        client.connect(host: client.host, port: Int(portInput) ?? 8765)
+                    }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .padding(10)
@@ -173,6 +191,31 @@ struct ContentView: View {
         .padding(16)
         .background(cardBg)
         .cornerRadius(16)
+    }
+
+    private func endpointPill(title: String, target: String) -> some View {
+        Button {
+            client.connect(host: target, port: Int(portInput) ?? 8765, autoListen: true)
+        } label: {
+            Text(title)
+                .font(.caption2.bold())
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(Color.black.opacity(0.32))
+                .foregroundColor(cyan)
+                .clipShape(Capsule())
+        }
+    }
+
+    private var transportStatusText: String {
+        if client.isUsingTunnel { return "WSS 외부 터널 활성" }
+        if client.transport == .udp {
+            if client.udpActive { return "UDP 연결 활성" }
+            if client.tcpFallbackActive { return "UDP 차단 → TCP 자동 전환" }
+            return "UDP 핸드셰이크 중..."
+        }
+        return "TCP WebSocket 활성"
     }
 
     private var listenHeroCard: some View {
@@ -369,7 +412,7 @@ struct ContentView: View {
                         .foregroundColor(.gray)
                     Spacer()
                     if client.isListening {
-                        Text(client.transport == .udp ? (client.udpActive ? "UDP 연결 활성" : "UDP 핸드셰이크 중...") : "TCP WebSocket 활성")
+                        Text(transportStatusText)
                             .font(.caption2.monospaced())
                             .foregroundColor(client.transport == .udp && client.udpActive ? emerald : cyan)
                     }

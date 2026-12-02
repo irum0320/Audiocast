@@ -4,6 +4,30 @@
   let ws = null;
   let muted = false;
   let draggingVol = false;
+  let qrMode = "lan";
+  let lastQrSignature = "";
+  let latestState = null;
+
+  function updateQrSection(s) {
+    if (!s) return;
+    let url = s.receiver_url;
+    let tag = "같은 Wi-Fi";
+    if (qrMode === "tailscale") {
+      tag = "Tailscale 가상망";
+      url = s.tailscale_url || "Tailscale 미실행 (Tailscale을 켜주세요)";
+    } else if (qrMode === "public") {
+      tag = "외부 5G 터널";
+      url = s.public_url || (s.tunnel_enabled ? "외부 5G 터널 주소 생성 중... (2~4초)" : "외부 터널 꺼짐");
+    }
+    $("conn-mode-tag").textContent = tag;
+    $("receiver-url").value = url;
+
+    const sig = `${qrMode}|${s.lan_ip}|${s.tailscale_ip || ""}|${s.public_base_url || ""}`;
+    if (sig !== lastQrSignature) {
+      lastQrSignature = sig;
+      $("qr-img").src = `/api/qr.svg?mode=${qrMode}&t=${Date.now()}`;
+    }
+  }
 
   function send(msg) {
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -30,8 +54,9 @@
   }
 
   function renderState(s) {
-    $("receiver-url").value = s.receiver_url;
-    $("lan-ip-pill").textContent = `${s.lan_ip}:${s.port}`;
+    latestState = s;
+    updateQrSection(s);
+    $("lan-ip-pill").textContent = s.tailscale_ip ? `${s.lan_ip} · TS ${s.tailscale_ip}` : `${s.lan_ip}:${s.port}`;
     $("format-summary").textContent = `${s.sample_rate / 1000} kHz · ${s.frame_ms}ms · ${s.codec.toUpperCase()}`;
 
     const streamBadge = $("stream-badge");
@@ -126,6 +151,19 @@
       setTimeout(connectWs, 1500);
     };
   }
+
+  document.querySelectorAll("#qr-mode-group .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      qrMode = btn.dataset.qrmode;
+      document.querySelectorAll("#qr-mode-group .seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.qrmode === qrMode);
+      });
+      if (qrMode === "public" && latestState && !latestState.tunnel_enabled && latestState.tunnel_available) {
+        send({ type: "tunnel", enabled: true });
+      }
+      updateQrSection(latestState);
+    });
+  });
 
   // Event bindings
   $("copy-url-btn").addEventListener("click", async () => {

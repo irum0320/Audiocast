@@ -860,36 +860,37 @@ fn emit_encoded_frame(
     *levels.lock() = (peak_l.min(1.0), peak_r.min(1.0));
 
     if wire_tx.receiver_count() > 0 {
-        *seq = seq.wrapping_add(1);
         let ts_us = start_instant.elapsed().as_micros() as u64;
 
-        let packet_bytes = match codec {
+        match codec {
             Codec::Pcm => {
-                let mut pcm = Vec::with_capacity(frame.len() * 2);
-                for &s in frame {
-                    let sample = (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
-                    pcm.extend_from_slice(&sample.to_le_bytes());
+                // Chunk PCM into <= 240 stereo samples (960B + 16B = 976B <= 1280B Tailscale/5G MTU)
+                for sub in frame.chunks(480) {
+                    *seq = seq.wrapping_add(1);
+                    let mut pcm = Vec::with_capacity(sub.len() * 2);
+                    for &s in sub {
+                        let sample = (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+                        pcm.extend_from_slice(&sample.to_le_bytes());
+                    }
+                    let _ = wire_tx.send(Bytes::from(pack_pcm_packet(*seq, ts_us, &pcm)));
                 }
-                Some(Bytes::from(pack_pcm_packet(*seq, ts_us, &pcm)))
             }
-            Codec::Opus => match opus_enc.encode(frame, frame_samples, opus_out_buf) {
-                Ok(n) if n > 0 => {
-                    let payload = &opus_out_buf[..n];
-                    let wire = pack_opus_packet(
-                        *seq,
-                        ts_us,
-                        payload,
-                        prev_opus_payload.as_deref(),
-                    );
-                    *prev_opus_payload = Some(payload.to_vec());
-                    Some(Bytes::from(wire))
+            Codec::Opus => {
+                if let Ok(n) = opus_enc.encode(frame, frame_samples, opus_out_buf) {
+                    if n > 0 {
+                        *seq = seq.wrapping_add(1);
+                        let payload = &opus_out_buf[..n];
+                        let wire = pack_opus_packet(
+                            *seq,
+                            ts_us,
+                            payload,
+                            prev_opus_payload.as_deref(),
+                        );
+                        *prev_opus_payload = Some(payload.to_vec());
+                        let _ = wire_tx.send(Bytes::from(wire));
+                    }
                 }
-                _ => None,
-            },
-        };
-
-        if let Some(pkt) = packet_bytes {
-            let _ = wire_tx.send(pkt);
+            }
         }
     }
 

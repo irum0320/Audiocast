@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::net::{TcpListener, UdpSocket};
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::audio::AudioEngine;
 use crate::media::MediaController;
-use crate::network::{get_lan_ip, MdnsAdvertiser};
+use crate::network::{get_lan_ip, get_tailscale_ip, MdnsAdvertiser, PublicTunnel};
 use crate::server::{build_router, run_background_tasks, AppState};
 
 struct CliArgs {
@@ -24,6 +24,7 @@ struct CliArgs {
     udp_port: Option<u16>,
     no_browser: bool,
     no_mdns: bool,
+    no_tunnel: bool,
 }
 
 fn parse_args() -> CliArgs {
@@ -32,6 +33,7 @@ fn parse_args() -> CliArgs {
     let mut udp_port = None;
     let mut no_browser = false;
     let mut no_mdns = false;
+    let mut no_tunnel = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -57,6 +59,7 @@ fn parse_args() -> CliArgs {
             }
             "--no-browser" => no_browser = true,
             "--no-mdns" => no_mdns = true,
+            "--no-tunnel" => no_tunnel = true,
             _ => {}
         }
     }
@@ -67,6 +70,7 @@ fn parse_args() -> CliArgs {
         udp_port,
         no_browser,
         no_mdns,
+        no_tunnel,
     }
 }
 
@@ -102,6 +106,7 @@ async fn main() {
 
     let cli = parse_args();
     let lan_ip = get_lan_ip();
+    let ts_ip = get_tailscale_ip();
     let udp_port = cli.udp_port.unwrap_or(cli.port);
     let frontend_dir = locate_frontend_dir();
 
@@ -126,6 +131,13 @@ async fn main() {
     let audio = AudioEngine::new();
     audio.start();
     let media = Arc::new(MediaController::new());
+    let tunnel = PublicTunnel::new(actual_port);
+    if !cli.no_tunnel && PublicTunnel::is_available() {
+        if let Err(e) = tunnel.start() {
+            warn!("External 5G tunnel could not start automatically: {e}");
+        }
+    }
+
     let state = AppState::new(
         lan_ip.clone(),
         actual_port,
@@ -133,6 +145,7 @@ async fn main() {
         frontend_dir,
         Arc::clone(&audio),
         media,
+        Arc::clone(&tunnel),
     );
 
     let mut mdns = if cli.no_mdns {
@@ -148,10 +161,16 @@ async fn main() {
 
     println!();
     println!("============================================================");
-    println!("  MyAudioCast Ready (Native Rust Engine + UDP/TCP)");
+    println!("  MyAudioCast Ready (Native Rust + LAN / Tailscale / 5G)");
     println!("  PC Dashboard   : {dash_url}");
-    println!("  Phone Receiver : {recv_url}");
-    println!("  UDP Audio Port : {lan_ip}:{actual_udp_port}");
+    println!("  Wi-Fi Receiver : {recv_url}");
+    if let Some(ref ts) = ts_ip {
+        println!("  Tailscale IP   : http://{ts}:{actual_port}/receiver (App IP: {ts})");
+    }
+    if tunnel.is_enabled() {
+        println!("  5G Public URL  : Initializing Cloudflare Tunnel (check Dashboard)...");
+    }
+    println!("  UDP Audio Port : {actual_udp_port}");
     println!("============================================================");
     println!();
 
@@ -174,6 +193,7 @@ async fn main() {
     .await
     .expect("Server error");
 
+    tunnel.stop();
     if let Some(ref mut adv) = mdns {
         adv.stop();
     }

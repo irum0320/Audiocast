@@ -7,6 +7,7 @@ private final class UdpAudioReceiver: @unchecked Sendable {
     private var connection: NWConnection?
     private var helloTimer: DispatchSourceTimer?
     private var clientId: String = ""
+    private var didAck: Bool = false
     private var onPacket: ((Data) -> Void)?
     private var onAck: (() -> Void)?
 
@@ -24,6 +25,7 @@ private final class UdpAudioReceiver: @unchecked Sendable {
                 return
             }
             self.clientId = clientId
+            self.didAck = false
             self.onPacket = onPacket
             self.onAck = onAck
 
@@ -33,6 +35,15 @@ private final class UdpAudioReceiver: @unchecked Sendable {
                 guard let self = self, let conn = conn, self.connection === conn else { return }
                 if case .ready = state {
                     self.sendHello(on: conn)
+                    // Send quick warmup retries so Tailscale/WireGuard or NAT wakes up immediately
+                    self.queue.asyncAfter(deadline: .now() + 0.25) { [weak self, weak conn] in
+                        guard let self = self, let conn = conn, self.connection === conn, !self.didAck else { return }
+                        self.sendHello(on: conn)
+                    }
+                    self.queue.asyncAfter(deadline: .now() + 0.70) { [weak self, weak conn] in
+                        guard let self = self, let conn = conn, self.connection === conn, !self.didAck else { return }
+                        self.sendHello(on: conn)
+                    }
                     self.startHelloTimer(on: conn)
                     self.receiveNext(on: conn)
                 }
@@ -52,6 +63,7 @@ private final class UdpAudioReceiver: @unchecked Sendable {
         helloTimer = nil
         connection?.cancel()
         connection = nil
+        didAck = false
         onPacket = nil
         onAck = nil
     }
@@ -80,8 +92,15 @@ private final class UdpAudioReceiver: @unchecked Sendable {
             guard let self = self, let conn = conn, self.connection === conn else { return }
             if let data = content, let first = data.first {
                 if first == 0xAE {
-                    self.onAck?()
+                    if !self.didAck {
+                        self.didAck = true
+                        self.onAck?()
+                    }
                 } else if first == 0xAC {
+                    if !self.didAck {
+                        self.didAck = true
+                        self.onAck?()
+                    }
                     self.onPacket?(data)
                 }
             }
@@ -94,6 +113,16 @@ private final class UdpAudioReceiver: @unchecked Sendable {
 
 @MainActor
 final class AudioCastClient: ObservableObject {
+    private struct ResolvedEndpoint {
+        let wsURL: URL
+        let displayHost: String
+        let displayLabel: String
+        let udpHost: String?
+        let port: Int
+        let isTunnel: Bool
+        let isPrivateLAN: Bool
+    }
+
     @Published var host: String {
         didSet { UserDefaults.standard.set(host, forKey: "last_host") }
     }
@@ -101,8 +130,20 @@ final class AudioCastClient: ObservableObject {
         didSet { UserDefaults.standard.set(port, forKey: "last_port") }
     }
 
+    @Published var savedLanEndpoint: String {
+        didSet { UserDefaults.standard.set(savedLanEndpoint, forKey: "saved_lan_ep") }
+    }
+    @Published var savedTailscaleEndpoint: String {
+        didSet { UserDefaults.standard.set(savedTailscaleEndpoint, forKey: "saved_ts_ep") }
+    }
+    @Published var savedPublicUrl: String {
+        didSet { UserDefaults.standard.set(savedPublicUrl, forKey: "saved_pub_url") }
+    }
+
     @Published var isConnected = false
     @Published var isListening = false
+    @Published var isUsingTunnel = false
+    @Published var tcpFallbackActive = false
     @Published var statusText = "연결할 PC를 선택하거나 QR을 스캔하세요"
 
     @Published var codec: AudioCodec = .opus
@@ -138,16 +179,25 @@ final class AudioCastClient: ObservableObject {
     private var wsTask: URLSessionWebSocketTask?
     private var pingTimer: Timer?
     private var statsTimer: Timer?
+    private var connectTimeoutTimer: Timer?
+    private var udpFallbackTimer: Timer?
     private var pingStartTimes: [String: Date] = [:]
 
     private var clientId: String = ""
     private var udpPort: Int = 8765
+    private var activeUdpHost: String?
+    private var activeDisplayLabel: String = ""
     private var pendingAutoListen = false
+    private var fallbackQueue: [String] = []
 
     init() {
         self.host = UserDefaults.standard.string(forKey: "last_host") ?? ""
         let savedPort = UserDefaults.standard.integer(forKey: "last_port")
         self.port = savedPort > 0 ? savedPort : 8765
+        self.savedLanEndpoint = UserDefaults.standard.string(forKey: "saved_lan_ep") ?? ""
+        self.savedTailscaleEndpoint = UserDefaults.standard.string(forKey: "saved_ts_ep") ?? ""
+        self.savedPublicUrl = UserDefaults.standard.string(forKey: "saved_pub_url") ?? ""
+
         if let savedTransport = UserDefaults.standard.string(forKey: "audio_transport"),
            let parsed = AudioTransport(rawValue: savedTransport) {
             self.transport = parsed
@@ -164,48 +214,129 @@ final class AudioCastClient: ObservableObject {
         }
     }
 
-    func connect(host: String? = nil, port: Int? = nil, autoListen: Bool = false) {
+    func connect(host: String? = nil, port: Int? = nil, autoListen: Bool = false, allowFallback: Bool = true) {
+        let targetRaw: String
         if let h = host?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty {
-            self.host = h
+            targetRaw = h
+        } else {
+            targetRaw = self.host.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let p = port, p > 0 {
-            self.port = p
-        }
-        guard !self.host.isEmpty else {
-            statusText = "PC IP 주소를 입력하거나 QR을 스캔하세요"
+        let fallbackPort = (port != nil && port! > 0) ? port! : self.port
+
+        guard !targetRaw.isEmpty else {
+            statusText = "PC 주소(Wi-Fi, Tailscale, 5G URL)를 입력하거나 QR을 스캔하세요"
             return
         }
 
-        disconnect(stopAudio: false)
-        guard let url = URL(string: "ws://\(self.host):\(self.port)/ws/receiver") else {
+        guard let resolved = Self.resolveEndpoint(raw: targetRaw, fallbackPort: fallbackPort) else {
             statusText = "잘못된 주소 형식입니다"
             return
         }
 
-        statusText = "\(self.host):\(self.port) 연결 중..."
+        if allowFallback {
+            fallbackQueue = buildFallbackCandidates(excluding: resolved)
+        } else {
+            fallbackQueue.removeAll()
+        }
+
         pendingAutoListen = autoListen
+        openEndpoint(resolved)
+    }
+
+    private func openEndpoint(_ resolved: ResolvedEndpoint) {
+        disconnect(stopAudio: false, clearFallback: false)
+
+        self.host = resolved.displayHost
+        if !resolved.isTunnel {
+            self.port = resolved.port
+        }
+        self.isUsingTunnel = resolved.isTunnel
+        self.activeUdpHost = resolved.udpHost
+        self.activeDisplayLabel = resolved.displayLabel
+        self.tcpFallbackActive = false
+
+        statusText = "\(resolved.displayLabel) 연결 중..."
         let session = URLSession(configuration: .default)
-        let task = session.webSocketTask(with: url)
+        let task = session.webSocketTask(with: resolved.wsURL)
         self.urlSession = session
         self.wsTask = task
         task.resume()
 
         receiveLoop(for: task)
         startPingTimer()
+
+        let timeoutSec: TimeInterval = (resolved.isPrivateLAN && !fallbackQueue.isEmpty) ? 2.2 : 5.5
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = Timer.scheduledTimer(withTimeInterval: timeoutSec, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, !self.isConnected else { return }
+                self.tryNextFallbackOrFail(reason: "응답 시간 초과")
+            }
+        }
     }
 
-    func disconnect(stopAudio: Bool = true) {
+    private func buildFallbackCandidates(excluding primary: ResolvedEndpoint) -> [String] {
+        let rawList: [String]
+        if primary.isTunnel {
+            rawList = [savedTailscaleEndpoint, savedLanEndpoint]
+        } else if primary.isPrivateLAN {
+            rawList = [savedTailscaleEndpoint, savedPublicUrl]
+        } else {
+            rawList = [savedPublicUrl, savedLanEndpoint]
+        }
+
+        var seen = Set<String>([primary.wsURL.absoluteString])
+        var result: [String] = []
+        for candidate in rawList {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  let res = Self.resolveEndpoint(raw: trimmed, fallbackPort: self.port),
+                  !seen.contains(res.wsURL.absoluteString)
+            else { continue }
+            seen.insert(res.wsURL.absoluteString)
+            result.append(trimmed)
+        }
+        return result
+    }
+
+    private func tryNextFallbackOrFail(reason: String) {
+        while !fallbackQueue.isEmpty {
+            let nextRaw = fallbackQueue.removeFirst()
+            if let nextResolved = Self.resolveEndpoint(raw: nextRaw, fallbackPort: self.port) {
+                statusText = "주 경로 실패 → \(nextResolved.displayLabel) 자동 전환 중..."
+                openEndpoint(nextResolved)
+                return
+            }
+        }
+        disconnect(stopAudio: true, clearFallback: true)
+        statusText = "연결 실패: \(reason)"
+    }
+
+    func disconnect(stopAudio: Bool = true, clearFallback: Bool = true) {
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = nil
+        udpFallbackTimer?.invalidate()
+        udpFallbackTimer = nil
         pingTimer?.invalidate()
         pingTimer = nil
         statsTimer?.invalidate()
         statsTimer = nil
+        if clearFallback {
+            fallbackQueue.removeAll()
+        }
         udpReceiver.stop()
         udpActive = false
+        tcpFallbackActive = false
         clientId = ""
-        wsTask?.cancel(with: .goingAway, reason: nil)
+
+        let oldTask = wsTask
         wsTask = nil
-        urlSession?.invalidateAndCancel()
+        oldTask?.cancel(with: .goingAway, reason: nil)
+
+        let oldSession = urlSession
         urlSession = nil
+        oldSession?.invalidateAndCancel()
+
         isConnected = false
         if stopAudio {
             stopListening()
@@ -227,6 +358,10 @@ final class AudioCastClient: ObservableObject {
         fecCount = 0
         bufferedMs = 0
         udpActive = false
+        tcpFallbackActive = false
+        udpFallbackTimer?.invalidate()
+        udpFallbackTimer = nil
+
         player.start(
             frameMs: frameMs,
             latencyMode: latencyMode,
@@ -235,18 +370,29 @@ final class AudioCastClient: ObservableObject {
             volume: localVolume
         )
         isListening = true
-        startUdpIfNeeded()
-        sendJSON(["type": "listen", "enabled": true, "transport": transport.rawValue])
+
+        if isUsingTunnel {
+            // Cloudflare HTTPS/WSS tunnel carries audio reliably over WSS binary frames
+            sendJSON(["type": "listen", "enabled": true, "transport": "tcp"])
+        } else {
+            startUdpIfNeeded()
+            sendJSON(["type": "listen", "enabled": true, "transport": transport.rawValue])
+            scheduleUdpFallbackIfNeeded()
+        }
+
         nowPlayingMgr.update(nowPlaying: nowPlaying, isListening: true)
         startStatsTimer()
     }
 
     func stopListening() {
         isListening = false
+        udpFallbackTimer?.invalidate()
+        udpFallbackTimer = nil
         statsTimer?.invalidate()
         statsTimer = nil
         udpReceiver.stop()
         udpActive = false
+        tcpFallbackActive = false
         sendJSON(["type": "listen", "enabled": false])
         player.stop()
         bufferedMs = 0
@@ -259,21 +405,41 @@ final class AudioCastClient: ObservableObject {
     func setTransport(_ newTransport: AudioTransport) {
         transport = newTransport
         UserDefaults.standard.set(newTransport.rawValue, forKey: "audio_transport")
+        udpFallbackTimer?.invalidate()
+        udpFallbackTimer = nil
+        tcpFallbackActive = false
         guard isListening else { return }
+
+        if isUsingTunnel {
+            udpReceiver.stop()
+            udpActive = false
+            sendJSON(["type": "listen", "enabled": true, "transport": "tcp"])
+            return
+        }
+
         if newTransport == .udp {
             udpActive = false
             startUdpIfNeeded()
+            sendJSON(["type": "listen", "enabled": true, "transport": "udp"])
+            scheduleUdpFallbackIfNeeded()
         } else {
             udpReceiver.stop()
             udpActive = false
+            sendJSON(["type": "listen", "enabled": true, "transport": "tcp"])
         }
-        sendJSON(["type": "listen", "enabled": true, "transport": newTransport.rawValue])
     }
 
     private func startUdpIfNeeded() {
-        guard transport == .udp, !clientId.isEmpty, udpPort > 0 else { return }
+        guard !isUsingTunnel,
+              transport == .udp,
+              let udpHost = activeUdpHost,
+              !udpHost.isEmpty,
+              !clientId.isEmpty,
+              udpPort > 0
+        else { return }
+
         udpReceiver.start(
-            host: host,
+            host: udpHost,
             port: udpPort,
             clientId: clientId,
             onPacket: { [weak self] data in
@@ -281,10 +447,35 @@ final class AudioCastClient: ObservableObject {
             },
             onAck: { [weak self] in
                 Task { @MainActor [weak self] in
-                    self?.udpActive = true
+                    guard let self = self else { return }
+                    self.udpActive = true
+                    self.tcpFallbackActive = false
+                    self.udpFallbackTimer?.invalidate()
+                    self.udpFallbackTimer = nil
                 }
             }
         )
+    }
+
+    private func scheduleUdpFallbackIfNeeded() {
+        udpFallbackTimer?.invalidate()
+        udpFallbackTimer = nil
+        guard !isUsingTunnel, transport == .udp else { return }
+
+        udpFallbackTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self,
+                      self.isListening,
+                      !self.isUsingTunnel,
+                      self.transport == .udp,
+                      !self.udpActive
+                else { return }
+                self.udpReceiver.stop()
+                self.tcpFallbackActive = true
+                self.sendJSON(["type": "listen", "enabled": true, "transport": "tcp"])
+                self.statusText = "\(self.activeDisplayLabel) 연결됨 (UDP 차단 → TCP 자동 전환)"
+            }
+        }
     }
 
     func setCodec(_ newCodec: AudioCodec) {
@@ -347,15 +538,41 @@ final class AudioCastClient: ObservableObject {
 
     func applyQRCode(_ rawValue: String) {
         let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: trimmed), let h = url.host {
-            connect(host: h, port: url.port ?? 8765, autoListen: true)
-            return
+        if let comp = URLComponents(string: trimmed) {
+            if let items = comp.queryItems {
+                for item in items {
+                    guard let val = item.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !val.isEmpty
+                    else { continue }
+                    switch item.name {
+                    case "lan":
+                        savedLanEndpoint = val
+                    case "ts":
+                        savedTailscaleEndpoint = val
+                    case "pub":
+                        savedPublicUrl = val
+                    default:
+                        break
+                    }
+                }
+            }
+
+            if let scheme = comp.scheme?.lowercased(), let h = comp.host, !h.isEmpty {
+                if scheme == "https" || scheme == "wss" {
+                    let target = (comp.port != nil && comp.port != 443)
+                        ? "https://\(h):\(comp.port!)"
+                        : "https://\(h)"
+                    connect(host: target, port: self.port, autoListen: true, allowFallback: true)
+                    return
+                } else {
+                    let p = comp.port ?? 8765
+                    connect(host: h, port: p, autoListen: true, allowFallback: true)
+                    return
+                }
+            }
         }
-        let parts = trimmed.split(separator: ":")
-        if let first = parts.first {
-            let parsedPort = parts.count > 1 ? Int(parts[1]) : 8765
-            connect(host: String(first), port: parsedPort ?? 8765, autoListen: true)
-        }
+
+        connect(host: trimmed, port: self.port, autoListen: true, allowFallback: true)
     }
 
     private nonisolated func receiveLoop(for task: URLSessionWebSocketTask) {
@@ -385,7 +602,16 @@ final class AudioCastClient: ObservableObject {
     }
 
     private func handleSocketFailure(_ error: Error) {
+        let wasConnected = isConnected
         isConnected = false
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = nil
+
+        if !wasConnected && !fallbackQueue.isEmpty {
+            tryNextFallbackOrFail(reason: error.localizedDescription)
+            return
+        }
+
         statusText = "연결 끊김: \(error.localizedDescription)"
         if isListening {
             stopListening()
@@ -423,15 +649,30 @@ final class AudioCastClient: ObservableObject {
 
         switch type {
         case "welcome":
+            connectTimeoutTimer?.invalidate()
+            connectTimeoutTimer = nil
+            fallbackQueue.removeAll()
             isConnected = true
-            statusText = "\(host):\(port) 연결됨"
+            statusText = "\(activeDisplayLabel) 연결됨"
+
             if let cid = json["client_id"] as? String {
                 clientId = cid
             }
+            let srvPort = (json["port"] as? Int) ?? port
+            if let lanIp = json["lan_ip"] as? String, !lanIp.isEmpty {
+                savedLanEndpoint = "\(lanIp):\(srvPort)"
+            }
+            if let tsIp = json["tailscale_ip"] as? String, !tsIp.isEmpty {
+                savedTailscaleEndpoint = "\(tsIp):\(srvPort)"
+            }
+            if let pubBase = json["public_base_url"] as? String, !pubBase.isEmpty {
+                savedPublicUrl = pubBase
+            }
+
             if let uport = json["udp_port"] as? Int, uport > 0 {
                 udpPort = uport
             } else {
-                udpPort = port
+                udpPort = srvPort
             }
             if let c = json["codec"] as? String, let parsed = AudioCodec(rawValue: c) {
                 codec = parsed
@@ -554,5 +795,104 @@ final class AudioCastClient: ObservableObject {
               let str = String(data: data, encoding: .utf8)
         else { return }
         task.send(.string(str)) { _ in }
+    }
+
+    private static func resolveEndpoint(raw: String, fallbackPort: Int) -> ResolvedEndpoint? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        if lower.hasPrefix("https://")
+            || lower.hasPrefix("wss://")
+            || (!lower.contains("://") && lower.contains(".trycloudflare.com"))
+        {
+            let normalized = lower.contains("://") ? trimmed : "https://\(trimmed)"
+            guard var comp = URLComponents(string: normalized),
+                  let h = comp.host,
+                  !h.isEmpty
+            else { return nil }
+
+            comp.scheme = "wss"
+            comp.path = "/ws/receiver"
+            comp.query = nil
+            comp.fragment = nil
+            guard let wsURL = comp.url else { return nil }
+
+            let displayHost = (comp.port != nil && comp.port != 443)
+                ? "https://\(h):\(comp.port!)"
+                : "https://\(h)"
+            return ResolvedEndpoint(
+                wsURL: wsURL,
+                displayHost: displayHost,
+                displayLabel: "5G 터널 (\(h))",
+                udpHost: nil,
+                port: fallbackPort,
+                isTunnel: true,
+                isPrivateLAN: false
+            )
+        }
+
+        if lower.hasPrefix("http://") || lower.hasPrefix("ws://") {
+            guard var comp = URLComponents(string: trimmed),
+                  let h = comp.host,
+                  !h.isEmpty
+            else { return nil }
+            let p = comp.port ?? fallbackPort
+            comp.scheme = "ws"
+            comp.port = p
+            comp.path = "/ws/receiver"
+            comp.query = nil
+            comp.fragment = nil
+            guard let wsURL = comp.url else { return nil }
+            return ResolvedEndpoint(
+                wsURL: wsURL,
+                displayHost: h,
+                displayLabel: "\(h):\(p)",
+                udpHost: h,
+                port: p,
+                isTunnel: false,
+                isPrivateLAN: isPrivateLanIP(h)
+            )
+        }
+
+        let noQuery = trimmed.split(separator: "?", maxSplits: 1).first.map(String.init) ?? trimmed
+        let hostPort = noQuery.split(separator: "/", maxSplits: 1).first.map(String.init) ?? noQuery
+
+        let h: String
+        let p: Int
+        if hostPort.filter({ $0 == ":" }).count == 1, let idx = hostPort.lastIndex(of: ":") {
+            h = String(hostPort[..<idx])
+            p = Int(hostPort[hostPort.index(after: idx)...]) ?? fallbackPort
+        } else {
+            h = hostPort
+            p = fallbackPort
+        }
+
+        guard !h.isEmpty, let wsURL = URL(string: "ws://\(h):\(p)/ws/receiver") else {
+            return nil
+        }
+
+        return ResolvedEndpoint(
+            wsURL: wsURL,
+            displayHost: h,
+            displayLabel: "\(h):\(p)",
+            udpHost: h,
+            port: p,
+            isTunnel: false,
+            isPrivateLAN: isPrivateLanIP(h)
+        )
+    }
+
+    private static func isPrivateLanIP(_ host: String) -> Bool {
+        if host.hasPrefix("192.168.") || host.hasPrefix("10.") {
+            return true
+        }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count == 4, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
     }
 }

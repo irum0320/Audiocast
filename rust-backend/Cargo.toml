@@ -17,6 +17,7 @@ opus-rs = "0.1"
 fdk-aac = "0.8"
 qrcode = "0.14"
 mdns-sd = "0.11"
+if-addrs = "0.13"
 uuid = { version = "1", features = ["v4"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{ConnectInfo, Path, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path, Query, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use crate::audio::AudioEngine;
 use crate::media::{MediaController, NowPlayingInfo};
-use crate::network::generate_qr_svg;
+use crate::network::{generate_qr_svg, get_tailscale_ip, PublicTunnel};
 use crate::protocol::{TARGET_CHANNELS, TARGET_SAMPLE_RATE, UDP_ACK, UDP_HELLO};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,11 +73,13 @@ pub struct ClientSummary {
 
 pub struct AppState {
     pub lan_ip: String,
+    pub tailscale_ip: Mutex<Option<String>>,
     pub port: u16,
     pub udp_port: u16,
     pub frontend_dir: PathBuf,
     pub audio: Arc<AudioEngine>,
     pub media: Arc<MediaController>,
+    pub tunnel: Arc<PublicTunnel>,
     pub receivers: Mutex<HashMap<String, ReceiverClient>>,
     pub udp_peers: Mutex<HashMap<String, (SocketAddr, Instant)>>,
     pub http_clients: Mutex<HashMap<String, HttpClientInfo>>,
@@ -94,14 +96,17 @@ impl AppState {
         frontend_dir: PathBuf,
         audio: Arc<AudioEngine>,
         media: Arc<MediaController>,
+        tunnel: Arc<PublicTunnel>,
     ) -> Arc<Self> {
         Arc::new(Self {
             lan_ip,
+            tailscale_ip: Mutex::new(get_tailscale_ip()),
             port,
             udp_port,
             frontend_dir,
             audio,
             media,
+            tunnel,
             receivers: Mutex::new(HashMap::new()),
             udp_peers: Mutex::new(HashMap::new()),
             http_clients: Mutex::new(HashMap::new()),
@@ -113,6 +118,43 @@ impl AppState {
 
     pub fn receiver_url(&self) -> String {
         format!("http://{}:{}/receiver", self.lan_ip, self.port)
+    }
+
+    pub fn tailscale_url(&self) -> Option<String> {
+        self.tailscale_ip
+            .lock()
+            .as_ref()
+            .map(|ip| format!("http://{ip}:{}/receiver", self.port))
+    }
+
+    pub fn public_receiver_url(&self) -> Option<String> {
+        self.tunnel.base_url().map(|b| format!("{b}/receiver"))
+    }
+
+    pub fn build_qr_url(&self, mode: &str) -> String {
+        let ts = self.tailscale_ip.lock().clone();
+        let pub_base = self.tunnel.base_url();
+        let base_target = match mode {
+            "tailscale" => ts
+                .as_ref()
+                .map(|ip| format!("http://{ip}:{}/receiver", self.port))
+                .unwrap_or_else(|| self.receiver_url()),
+            "public" => pub_base
+                .as_ref()
+                .map(|b| format!("{b}/receiver"))
+                .unwrap_or_else(|| self.receiver_url()),
+            _ => self.receiver_url(),
+        };
+
+        let mut extras = Vec::new();
+        extras.push(format!("lan={}:{}", self.lan_ip, self.port));
+        if let Some(t) = ts {
+            extras.push(format!("ts={t}:{}", self.port));
+        }
+        if let Some(p) = pub_base {
+            extras.push(format!("pub={p}"));
+        }
+        format!("{base_target}?{}", extras.join("&"))
     }
 
     pub fn build_state_payload(&self) -> Value {
@@ -161,12 +203,21 @@ impl AppState {
             }
         }
 
+        let ts_ip = self.tailscale_ip.lock().clone();
+        let pub_base = self.tunnel.base_url();
+
         json!({
             "engine": "rust",
             "lan_ip": self.lan_ip,
+            "tailscale_ip": ts_ip,
             "port": self.port,
             "udp_port": self.udp_port,
             "receiver_url": self.receiver_url(),
+            "tailscale_url": self.tailscale_url(),
+            "public_base_url": pub_base,
+            "public_url": self.public_receiver_url(),
+            "tunnel_enabled": self.tunnel.is_enabled(),
+            "tunnel_available": PublicTunnel::is_available(),
             "sample_rate": TARGET_SAMPLE_RATE,
             "channels": TARGET_CHANNELS,
             "codec": self.audio.codec().as_str(),
@@ -277,6 +328,14 @@ impl AppState {
                     "now_playing": np,
                 }));
             }
+            "tunnel" => {
+                let enabled = data.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                if enabled {
+                    self.tunnel.start()?;
+                } else {
+                    self.tunnel.stop();
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -382,6 +441,9 @@ pub async fn run_background_tasks(state: Arc<AppState>, udp_socket: Arc<UdpSocke
             loop {
                 interval.tick().await;
                 tick += 1;
+                if tick % 45 == 0 {
+                    *st.tailscale_ip.lock() = get_tailscale_ip();
+                }
                 if tick % 15 == 0 {
                     let np = st.media.get_now_playing().await;
                     let changed = {
@@ -485,9 +547,20 @@ async fn handle_devices(State(state): State<Arc<AppState>>) -> Json<Value> {
     Json(json!({ "devices": devs }))
 }
 
-async fn handle_qr_svg(State(state): State<Arc<AppState>>) -> Response {
-    let svg = generate_qr_svg(&state.receiver_url());
-    ([(header::CONTENT_TYPE, "image/svg+xml")], svg).into_response()
+async fn handle_qr_svg(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let mode = params.get("mode").map(|s| s.as_str()).unwrap_or("lan");
+    let svg = generate_qr_svg(&state.build_qr_url(mode));
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        svg,
+    )
+        .into_response()
 }
 
 struct HttpClientGuard {
@@ -656,6 +729,10 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
     let welcome = json!({
         "type": "welcome",
         "client_id": cid,
+        "lan_ip": state.lan_ip,
+        "tailscale_ip": state.tailscale_ip.lock().clone(),
+        "public_base_url": state.tunnel.base_url(),
+        "port": state.port,
         "udp_port": state.udp_port,
         "sample_rate": TARGET_SAMPLE_RATE,
         "channels": TARGET_CHANNELS,
@@ -846,6 +923,7 @@ mod tests {
             .join("frontend");
         let audio = AudioEngine::new();
         let media = Arc::new(MediaController::new());
+        let tunnel = PublicTunnel::new(addr.port());
         let state = AppState::new(
             "127.0.0.1".to_string(),
             addr.port(),
@@ -853,6 +931,7 @@ mod tests {
             frontend_dir,
             audio,
             media,
+            tunnel,
         );
 
         run_background_tasks(Arc::clone(&state), Arc::clone(&udp)).await;
