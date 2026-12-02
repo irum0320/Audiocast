@@ -105,12 +105,24 @@ impl MediaController {
     }
 
     pub async fn get_now_playing(&self) -> Option<NowPlayingInfo> {
-        tokio::task::spawn_blocking(Self::get_now_playing_sync)
+        #[cfg(test)]
+        {
+            return None;
+        }
+        #[cfg(not(test))]
+        {
+            tokio::time::timeout(
+                Duration::from_millis(600),
+                tokio::task::spawn_blocking(Self::get_now_playing_sync),
+            )
             .await
             .ok()
+            .and_then(|r| r.ok())
             .flatten()
+        }
     }
 
+    #[cfg_attr(test, allow(dead_code))]
     fn get_now_playing_sync() -> Option<NowPlayingInfo> {
         let _com = ComGuard::init_mta();
         let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
@@ -140,11 +152,16 @@ impl MediaController {
 
     pub async fn send_media_action(&self, action: &str) -> bool {
         let action_owned = action.trim().to_ascii_lowercase();
-        let winrt_ok = tokio::task::spawn_blocking({
-            let act = action_owned.clone();
-            move || Self::try_winrt_media_action(&act)
-        })
+        let winrt_ok = tokio::time::timeout(
+            Duration::from_millis(600),
+            tokio::task::spawn_blocking({
+                let act = action_owned.clone();
+                move || Self::try_winrt_media_action(&act)
+            }),
+        )
         .await
+        .ok()
+        .and_then(|r| r.ok())
         .unwrap_or(false);
 
         if winrt_ok {

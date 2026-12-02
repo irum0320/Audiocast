@@ -929,7 +929,7 @@ mod tests {
         };
         let lat: Value = serde_json::from_str(&lat_txt).unwrap();
         assert_eq!(lat["type"], "latency_mode_updated");
-        assert_eq!(lat["frame_ms"], 10);
+        assert_eq!(lat["frame_ms"], 5);
 
         // 4. UDP registration ACK
         let cli_udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();

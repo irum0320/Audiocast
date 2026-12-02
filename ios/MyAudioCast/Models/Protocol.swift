@@ -31,15 +31,15 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .game: return "~15ms"
-        case .auto: return "~30ms"
+        case .game: return "~8ms"
+        case .auto: return "~20ms"
         case .music: return "~70ms"
         }
     }
 
     var frameMs: Int {
         switch self {
-        case .game: return 10
+        case .game: return 5
         case .auto: return 10
         case .music: return 20
         }
@@ -47,7 +47,7 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
 
     var preferredIOBufferDuration: TimeInterval {
         switch self {
-        case .game: return 0.005
+        case .game: return 0.0029
         case .auto: return 0.005
         case .music: return 0.010
         }
@@ -55,17 +55,38 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
 
     var targetBufferMs: Int {
         switch self {
-        case .game: return 15
-        case .auto: return 30
+        case .game: return 8
+        case .auto: return 20
         case .music: return 70
         }
     }
 
     var maxBufferMs: Int {
         switch self {
-        case .game: return 30
-        case .auto: return 60
+        case .game: return 22
+        case .auto: return 45
         case .music: return 120
+        }
+    }
+}
+
+enum BluetoothProfile: String, CaseIterable, Identifiable, Sendable {
+    case a2dpGame
+    case lowLatencyHFP
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .a2dpGame: return "고음질 + 게임모드"
+        case .lowLatencyHFP: return "초저지연 강제 (HFP)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .a2dpGame: return "스테레오 · 에어팟 게임모드"
+        case .lowLatencyHFP: return "~70ms · 모든 블루투스"
         }
     }
 }

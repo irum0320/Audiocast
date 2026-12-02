@@ -8,6 +8,8 @@ struct AudioStats: Sendable {
     let fecCount: Int
     let outputLatencyMs: Int
     let isBluetooth: Bool
+    let isSpatialAudioActive: Bool
+    let btPortLabel: String
     let routeName: String
 }
 
@@ -62,8 +64,8 @@ private final class StereoRingBuffer: @unchecked Sendable {
 
     func setTarget(targetMs: Int, maxMs: Int) {
         os_unfair_lock_lock(lock)
-        targetSamples = max(240, targetMs * 48)
-        maxSamples = max(targetSamples + 480, maxMs * 48)
+        targetSamples = max(192, targetMs * 48)
+        maxSamples = max(targetSamples + 384, maxMs * 48)
         os_unfair_lock_unlock(lock)
     }
 
@@ -165,9 +167,9 @@ private final class StereoRingBuffer: @unchecked Sendable {
         }
 
         let step: Double
-        if avail > Double(targetSamples) + 480.0 {
-            step = min(1.02, 1.0 + ((avail - Double(targetSamples)) / 48000.0) * 0.25)
-        } else if avail < Double(targetSamples) * 0.5 && avail > 240.0 {
+        if avail > Double(targetSamples) + 240.0 {
+            step = min(1.02, 1.0 + ((avail - Double(targetSamples)) / 48000.0) * 0.35)
+        } else if avail < Double(targetSamples) * 0.5 && avail > 192.0 {
             step = 0.996
         } else {
             step = 1.0
@@ -226,6 +228,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
 
     private var isRunning = false
     private var currentLatencyMode: LatencyMode = .auto
+    private var currentBtProfile: BluetoothProfile = .a2dpGame
     private var currentFrameMs: Int = 10
     private var currentMixWithOthers = false
     private var lastSeq: UInt32?
@@ -234,6 +237,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
 
     private var interruptionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
+    private var configChangeObserver: NSObjectProtocol?
 
     init() {
         let fmt = AVAudioFormat(
@@ -275,6 +279,9 @@ final class AudioPlayerEngine: @unchecked Sendable {
         if let obs = routeObserver {
             NotificationCenter.default.removeObserver(obs)
         }
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         statsLock.deinitialize(count: 1)
         statsLock.deallocate()
     }
@@ -293,8 +300,12 @@ final class AudioPlayerEngine: @unchecked Sendable {
             else { return }
             self.audioQueue.async {
                 if type == .ended && self.isRunning {
-                    self.configureSession(mixWithOthers: self.currentMixWithOthers, latencyMode: self.currentLatencyMode)
-                    try? self.engine.start()
+                    self.configureSession(
+                        mixWithOthers: self.currentMixWithOthers,
+                        latencyMode: self.currentLatencyMode,
+                        btProfile: self.currentBtProfile
+                    )
+                    self.rebuildGraphAndStart()
                 }
             }
         }
@@ -307,20 +318,62 @@ final class AudioPlayerEngine: @unchecked Sendable {
             guard let self = self else { return }
             self.audioQueue.async {
                 if self.isRunning {
-                    self.configureSession(mixWithOthers: self.currentMixWithOthers, latencyMode: self.currentLatencyMode)
+                    self.configureSession(
+                        mixWithOthers: self.currentMixWithOthers,
+                        latencyMode: self.currentLatencyMode,
+                        btProfile: self.currentBtProfile
+                    )
                     if !self.engine.isRunning {
-                        try? self.engine.start()
+                        self.rebuildGraphAndStart()
                     }
+                }
+            }
+        }
+
+        configChangeObserver = nc.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.audioQueue.async {
+                if self.isRunning {
+                    self.rebuildGraphAndStart()
                 }
             }
         }
     }
 
-    private func configureSession(mixWithOthers: Bool, latencyMode: LatencyMode) {
+    private func rebuildGraphAndStart() {
+        if engine.isRunning {
+            engine.stop()
+        }
+        engine.disconnectNodeOutput(sourceNode)
+        engine.connect(sourceNode, to: engine.mainMixerNode, format: pcmFormat)
+        engine.prepare()
+        try? engine.start()
+    }
+
+    private func configureSession(
+        mixWithOthers: Bool,
+        latencyMode: LatencyMode,
+        btProfile: BluetoothProfile
+    ) {
         let session = AVAudioSession.sharedInstance()
-        let options: AVAudioSession.CategoryOptions = mixWithOthers ? [.mixWithOthers] : []
         do {
-            try session.setCategory(.playback, mode: .default, options: options)
+            if btProfile == .lowLatencyHFP {
+                var options: AVAudioSession.CategoryOptions = [.allowBluetooth, .defaultToSpeaker]
+                if mixWithOthers {
+                    options.insert(.mixWithOthers)
+                }
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            } else {
+                let options: AVAudioSession.CategoryOptions = mixWithOthers ? [.mixWithOthers] : []
+                try session.setCategory(.playback, mode: .default, options: options)
+                try? session.setSupportsMultichannelContent(false)
+                try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
+            }
             try session.setPreferredSampleRate(48000.0)
             try session.setPreferredIOBufferDuration(latencyMode.preferredIOBufferDuration)
             try session.setActive(true)
@@ -329,11 +382,18 @@ final class AudioPlayerEngine: @unchecked Sendable {
         }
     }
 
-    func start(frameMs: Int, latencyMode: LatencyMode, mixWithOthers: Bool, volume: Float) {
+    func start(
+        frameMs: Int,
+        latencyMode: LatencyMode,
+        btProfile: BluetoothProfile,
+        mixWithOthers: Bool,
+        volume: Float
+    ) {
         audioQueue.async { [weak self] in
             guard let self = self else { return }
             self.currentFrameMs = frameMs
             self.currentLatencyMode = latencyMode
+            self.currentBtProfile = btProfile
             self.currentMixWithOthers = mixWithOthers
             self.lastSeq = nil
 
@@ -346,14 +406,14 @@ final class AudioPlayerEngine: @unchecked Sendable {
             self.ring.setTarget(targetMs: latencyMode.targetBufferMs, maxMs: latencyMode.maxBufferMs)
             self.ring.setGain(volume)
 
-            self.configureSession(mixWithOthers: mixWithOthers, latencyMode: latencyMode)
+            if self.engine.isRunning {
+                self.engine.stop()
+            }
+            self.configureSession(mixWithOthers: mixWithOthers, latencyMode: latencyMode, btProfile: btProfile)
             self.opusDecoder.configure(sampleRate: 48000.0, channels: 2, frameMs: frameMs)
             self.opusDecoder.reset()
 
-            if !self.engine.isRunning {
-                self.engine.prepare()
-                try? self.engine.start()
-            }
+            self.rebuildGraphAndStart()
             self.isRunning = true
         }
     }
@@ -375,19 +435,34 @@ final class AudioPlayerEngine: @unchecked Sendable {
         ring.setGain(value)
     }
 
-    func updateSettings(frameMs: Int, latencyMode: LatencyMode, mixWithOthers: Bool) {
+    func updateSettings(
+        frameMs: Int,
+        latencyMode: LatencyMode,
+        btProfile: BluetoothProfile,
+        mixWithOthers: Bool
+    ) {
         audioQueue.async { [weak self] in
             guard let self = self else { return }
-            let needsSession = (mixWithOthers != self.currentMixWithOthers) || (latencyMode != self.currentLatencyMode)
+            let profileChanged = (btProfile != self.currentBtProfile)
+            let needsSession = profileChanged
+                || (mixWithOthers != self.currentMixWithOthers)
+                || (latencyMode != self.currentLatencyMode)
             self.currentFrameMs = frameMs
             self.currentLatencyMode = latencyMode
+            self.currentBtProfile = btProfile
             self.currentMixWithOthers = mixWithOthers
             self.ring.setTarget(targetMs: latencyMode.targetBufferMs, maxMs: latencyMode.maxBufferMs)
             self.opusDecoder.configure(sampleRate: 48000.0, channels: 2, frameMs: frameMs)
             if self.isRunning && needsSession {
-                self.configureSession(mixWithOthers: mixWithOthers, latencyMode: latencyMode)
-                if !self.engine.isRunning {
-                    try? self.engine.start()
+                if profileChanged {
+                    if self.engine.isRunning {
+                        self.engine.stop()
+                    }
+                    self.ring.clear()
+                }
+                self.configureSession(mixWithOthers: mixWithOthers, latencyMode: latencyMode, btProfile: btProfile)
+                if profileChanged || !self.engine.isRunning {
+                    self.rebuildGraphAndStart()
                 }
             }
         }
@@ -440,6 +515,17 @@ final class AudioPlayerEngine: @unchecked Sendable {
         let isBT = outputs.contains {
             $0.portType == .bluetoothA2DP || $0.portType == .bluetoothLE || $0.portType == .bluetoothHFP
         }
+        let isSpatial = outputs.contains { $0.isSpatialAudioEnabled }
+        let btPortLabel: String
+        if outputs.contains(where: { $0.portType == .bluetoothHFP }) {
+            btPortLabel = "HFP"
+        } else if outputs.contains(where: { $0.portType == .bluetoothLE }) {
+            btPortLabel = "BLE"
+        } else if outputs.contains(where: { $0.portType == .bluetoothA2DP }) {
+            btPortLabel = "BT"
+        } else {
+            btPortLabel = ""
+        }
         let routeName = outputs.first?.portName ?? ""
 
         return AudioStats(
@@ -448,6 +534,8 @@ final class AudioPlayerEngine: @unchecked Sendable {
             fecCount: fec,
             outputLatencyMs: outMs,
             isBluetooth: isBT,
+            isSpatialAudioActive: isSpatial,
+            btPortLabel: btPortLabel,
             routeName: routeName
         )
     }

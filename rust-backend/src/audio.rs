@@ -413,17 +413,30 @@ fn open_loopback(requested_index: Option<usize>) -> Result<OpenedLoopback, Strin
             .map_err(|e| format!("GetMixFormat failed: {e}"))?;
         let cap_fmt = parse_wave_format(fmt_ptr);
 
-        // Try low-latency event-driven loopback (10ms buffer) first
+        // Try minimum-period event-driven loopback (hns_duration = 0, fallback 10ms)
         let mut event_guard: Option<EventHandleGuard> = None;
-        let hns_duration = 100_000i64; // 10ms in 100ns units
-        let event_init = client.Initialize(
+        let hns_default = 100_000i64;
+        let mut event_init = client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            hns_duration,
+            0,
             0,
             fmt_ptr,
             None,
         );
+        if event_init.is_err() {
+            client = device
+                .Activate(CLSCTX_ALL, None)
+                .map_err(|e| format!("Reactivate IAudioClient failed: {e}"))?;
+            event_init = client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                hns_default,
+                0,
+                fmt_ptr,
+                None,
+            );
+        }
 
         if event_init.is_ok() {
             if let Ok(ev) = CreateEventW(None, false, false, None) {
@@ -444,7 +457,7 @@ fn open_loopback(requested_index: Option<usize>) -> Result<OpenedLoopback, Strin
                 .Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
                     AUDCLNT_STREAMFLAGS_LOOPBACK,
-                    hns_duration,
+                    hns_default,
                     0,
                     fmt_ptr,
                     None,
@@ -751,8 +764,8 @@ fn capture_worker(
             thread::sleep(Duration::from_millis(frame_ms as u64));
         }
 
-        // Trim stale backlog above 30ms (or 2x frame) so latency never accumulates
-        let max_keep_floats = (frame_floats * 2).max((TARGET_SAMPLE_RATE as usize * 30 / 1000) * 2);
+        // Trim stale backlog above 15ms (or 2x frame) so latency never accumulates
+        let max_keep_floats = (frame_floats * 2).max((TARGET_SAMPLE_RATE as usize * 15 / 1000) * 2);
         if ring.len() > max_keep_floats {
             let drop_floats = (ring.len() - max_keep_floats) & !1;
             ring.drain(..drop_floats);
@@ -895,5 +908,34 @@ fn emit_encoded_frame(
 
     if hls.is_active() {
         hls.push_pcm(frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opus_5ms_and_10ms_lowdelay_encode_cleanly() {
+        let mut enc = new_opus_encoder(128_000);
+        let mut out = [0u8; 4000];
+        // 5ms = 240 stereo frames (480 floats)
+        let mut frame_5ms = Vec::with_capacity(480);
+        for i in 0..240 {
+            let s = (2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 48000.0).sin() * 0.25;
+            frame_5ms.push(s);
+            frame_5ms.push(s);
+        }
+        let n5 = enc.encode(&frame_5ms, 240, &mut out).unwrap();
+        assert!(n5 > 0);
+        // Verify CELT 5ms TOC config (bits 7..3 >= 16, config & 3 == 1)
+        let config = out[0] >> 3;
+        assert!(config >= 16);
+        assert_eq!(config & 3, 1);
+
+        // 10ms = 480 stereo frames (960 floats)
+        let frame_10ms = vec![0.05f32; 960];
+        let n10 = enc.encode(&frame_10ms, 480, &mut out).unwrap();
+        assert!(n10 > 0);
     }
 }

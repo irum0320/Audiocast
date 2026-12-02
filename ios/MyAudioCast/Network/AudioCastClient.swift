@@ -110,6 +110,7 @@ final class AudioCastClient: ObservableObject {
     @Published var frameMs: Int = 10
     @Published var latencyMode: LatencyMode = .auto
     @Published var transport: AudioTransport = .udp
+    @Published var btProfile: BluetoothProfile = .a2dpGame
     @Published var mixWithOthers = false
 
     @Published var localVolume: Float = 1.0 {
@@ -123,6 +124,8 @@ final class AudioCastClient: ObservableObject {
     @Published var bufferedMs: Int = 0
     @Published var outputLatencyMs: Int = 0
     @Published var isBluetoothOutput: Bool = false
+    @Published var isSpatialAudioActive: Bool = false
+    @Published var btPortLabel: String = ""
     @Published var udpActive: Bool = false
     @Published var packetCount: Int = 0
     @Published var fecCount: Int = 0
@@ -148,6 +151,10 @@ final class AudioCastClient: ObservableObject {
         if let savedTransport = UserDefaults.standard.string(forKey: "audio_transport"),
            let parsed = AudioTransport(rawValue: savedTransport) {
             self.transport = parsed
+        }
+        if let savedBt = UserDefaults.standard.string(forKey: "bt_profile"),
+           let parsedBt = BluetoothProfile(rawValue: savedBt) {
+            self.btProfile = parsedBt
         }
 
         nowPlayingMgr.configure { [weak self] action in
@@ -223,6 +230,7 @@ final class AudioCastClient: ObservableObject {
         player.start(
             frameMs: frameMs,
             latencyMode: latencyMode,
+            btProfile: btProfile,
             mixWithOthers: mixWithOthers,
             volume: localVolume
         )
@@ -243,6 +251,8 @@ final class AudioCastClient: ObservableObject {
         player.stop()
         bufferedMs = 0
         outputLatencyMs = 0
+        isSpatialAudioActive = false
+        btPortLabel = ""
         nowPlayingMgr.clear()
     }
 
@@ -291,13 +301,34 @@ final class AudioCastClient: ObservableObject {
     func setLatencyMode(_ mode: LatencyMode) {
         latencyMode = mode
         frameMs = mode.frameMs
-        player.updateSettings(frameMs: frameMs, latencyMode: mode, mixWithOthers: mixWithOthers)
+        player.updateSettings(
+            frameMs: frameMs,
+            latencyMode: mode,
+            btProfile: btProfile,
+            mixWithOthers: mixWithOthers
+        )
         sendJSON(["type": "latency_mode", "mode": mode.rawValue])
+    }
+
+    func setBluetoothProfile(_ profile: BluetoothProfile) {
+        btProfile = profile
+        UserDefaults.standard.set(profile.rawValue, forKey: "bt_profile")
+        player.updateSettings(
+            frameMs: frameMs,
+            latencyMode: latencyMode,
+            btProfile: profile,
+            mixWithOthers: mixWithOthers
+        )
     }
 
     func setMixWithOthers(_ mix: Bool) {
         mixWithOthers = mix
-        player.updateSettings(frameMs: frameMs, latencyMode: latencyMode, mixWithOthers: mix)
+        player.updateSettings(
+            frameMs: frameMs,
+            latencyMode: latencyMode,
+            btProfile: btProfile,
+            mixWithOthers: mix
+        )
     }
 
     func setPCVolume(_ level: Float) {
@@ -378,6 +409,8 @@ final class AudioCastClient: ObservableObject {
         fecCount = snap.fecCount
         outputLatencyMs = snap.outputLatencyMs
         isBluetoothOutput = snap.isBluetooth
+        isSpatialAudioActive = snap.isSpatialAudioActive
+        btPortLabel = snap.btPortLabel
     }
 
     private func handleTextMessage(_ text: String) {
@@ -440,14 +473,24 @@ final class AudioCastClient: ObservableObject {
             }
             if let fms = json["frame_ms"] as? Int {
                 frameMs = fms
-                player.updateSettings(frameMs: fms, latencyMode: latencyMode, mixWithOthers: mixWithOthers)
+                player.updateSettings(
+                    frameMs: fms,
+                    latencyMode: latencyMode,
+                    btProfile: btProfile,
+                    mixWithOthers: mixWithOthers
+                )
             }
 
         case "latency_mode_updated":
             if let lm = json["latency_mode"] as? String, let mode = LatencyMode(rawValue: lm) {
                 latencyMode = mode
                 frameMs = mode.frameMs
-                player.updateSettings(frameMs: frameMs, latencyMode: mode, mixWithOthers: mixWithOthers)
+                player.updateSettings(
+                    frameMs: frameMs,
+                    latencyMode: mode,
+                    btProfile: btProfile,
+                    mixWithOthers: mixWithOthers
+                )
             }
 
         case "volume_updated":

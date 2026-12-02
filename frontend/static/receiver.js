@@ -7,8 +7,8 @@
   const PKT_PCM = 0x02;
 
   const BUFFER_TARGETS_SEC = {
-    game: 0.015,
-    auto: 0.030,
+    game: 0.010,
+    auto: 0.025,
     music: 0.070,
   };
 

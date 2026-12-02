@@ -14,16 +14,25 @@ struct ContentView: View {
     private let emerald = Color(red: 16/255, green: 185/255, blue: 129/255)
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                headerView
-                connectionCard
-                listenHeroCard
-                mediaControlCard
-                qualityCard
-                statsBar
+        ZStack {
+            GameModeActivatorView()
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+
+            ScrollView {
+                VStack(spacing: 16) {
+                    headerView
+                    connectionCard
+                    listenHeroCard
+                    if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
+                        spatialWarningCard
+                    }
+                    mediaControlCard
+                    qualityCard
+                    statsBar
+                }
+                .padding(16)
             }
-            .padding(16)
         }
         .background(bg.ignoresSafeArea())
         .onAppear {
@@ -209,6 +218,25 @@ struct ContentView: View {
         .cornerRadius(16)
     }
 
+    private var spatialWarningCard: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundColor(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("공간 음향(스테레오 공간화) 켜짐 감지")
+                    .font(.caption.bold())
+                    .foregroundColor(.orange)
+                Text("제어센터 → 볼륨 길게 누르기 → '스테레오 공간화'를 '끔'으로 바꾸면 블루투스 지연이 약 100~130ms 줄어듭니다.")
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.85))
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.14))
+        .cornerRadius(12)
+    }
+
     private var mediaControlCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("PC 미디어 제어 (잠금화면·에어팟 연동)")
@@ -368,6 +396,40 @@ struct ContentView: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("블루투스 지연 모드")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.gray)
+                    Spacer()
+                    if client.isBluetoothOutput {
+                        Text(client.btPortLabel == "HFP" ? "HFP 초저지연 활성" : "iOS 게임모드 가속")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(emerald)
+                    }
+                }
+                HStack(spacing: 8) {
+                    ForEach(BluetoothProfile.allCases) { prof in
+                        Button {
+                            client.setBluetoothProfile(prof)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(prof.title)
+                                    .font(.caption.bold())
+                                Text(prof.subtitle)
+                                    .font(.caption2)
+                                    .foregroundColor(.gray)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(client.btProfile == prof ? cyan.opacity(0.22) : Color.black.opacity(0.3))
+                            .foregroundColor(client.btProfile == prof ? cyan : .white)
+                            .cornerRadius(10)
+                        }
+                    }
+                }
+            }
+
             Toggle(isOn: Binding(
                 get: { client.mixWithOthers },
                 set: { client.setMixWithOthers($0) }
@@ -391,7 +453,7 @@ struct ContentView: View {
         HStack {
             statCell(title: "RTT", value: client.rttMs.map { "\($0)ms" } ?? "-")
             statCell(title: "Buf", value: "\(client.bufferedMs)ms")
-            statCell(title: "Out", value: "\(client.outputLatencyMs)ms\(client.isBluetoothOutput ? " BT" : "")")
+            statCell(title: "Out", value: "\(client.outputLatencyMs)ms\(client.btPortLabel.isEmpty ? "" : " \(client.btPortLabel)")")
             statCell(title: "FEC", value: "\(client.fecCount)")
         }
         .padding(12)

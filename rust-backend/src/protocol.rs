@@ -67,7 +67,7 @@ impl LatencyMode {
 
     pub fn frame_ms(&self) -> u32 {
         match self {
-            LatencyMode::Game => 10,
+            LatencyMode::Game => 5,
             LatencyMode::Auto => 10,
             LatencyMode::Music => 20,
         }
@@ -76,8 +76,8 @@ impl LatencyMode {
     #[allow(dead_code)]
     pub fn target_buffer_ms(&self) -> u32 {
         match self {
-            LatencyMode::Game => 15,
-            LatencyMode::Auto => 30,
+            LatencyMode::Game => 8,
+            LatencyMode::Auto => 20,
             LatencyMode::Music => 70,
         }
     }
