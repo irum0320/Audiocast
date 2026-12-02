@@ -1,0 +1,49 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/build-ios-ipa.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned Release app
+        run: |
+          xcodebuild \
+            -project ios/MyAudioCast.xcodeproj \
+            -scheme MyAudioCast \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/MyAudioCast.app dist/Payload/
+          cd dist && zip -r ../MyAudioCast-unsigned.ipa Payload
+
+      - name: Upload MyAudioCast-unsigned.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyAudioCast-unsigned-ipa
+          path: MyAudioCast-unsigned.ipa
+          retention-days: 30

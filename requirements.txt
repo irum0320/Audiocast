@@ -1,0 +1,8 @@
+PyAudioWPatch
+av
+aiohttp
+numpy
+qrcode
+zeroconf
+pycaw
+winrt-Windows.Media.Control

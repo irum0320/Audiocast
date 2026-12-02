@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyAudioCast — PC Sender Studio</title>
+  <link rel="stylesheet" href="/static/dashboard.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo-dot"></div>
+        <div>
+          <h1>MyAudioCast</h1>
+          <p class="subtitle">WASAPI Loopback · Opus FEC &amp; Lossless PCM</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="stream-badge" class="pill pill-live">● 송출 중</span>
+        <span id="client-badge" class="pill pill-muted">수신기 0대</span>
+        <button id="toggle-stream-btn" class="btn btn-secondary">일시정지</button>
+      </div>
+    </header>
+
+    <main class="grid">
+      <!-- Left Column: QR & Receivers -->
+      <section class="col">
+        <article class="card qr-card">
+          <div class="card-head">
+            <h2>iPhone / 모바일 연결</h2>
+            <span class="tag">같은 Wi-Fi</span>
+          </div>
+          <div class="qr-box">
+            <img id="qr-img" src="/api/qr.svg" alt="Receiver QR Code" />
+          </div>
+          <div class="url-row">
+            <input id="receiver-url" type="text" readonly value="Loading..." />
+            <button id="copy-url-btn" class="btn btn-primary">복사</button>
+          </div>
+          <p class="hint">
+            아이폰 카메라로 QR을 스캔한 뒤 <strong>"PC 오디오 듣기"</strong>를 탭하세요.<br />
+            Safari 공유 버튼 → <em>홈 화면에 추가</em>를 누르면 앱처럼 실행됩니다.
+          </p>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>연결된 수신기</h2>
+            <span id="lan-ip-pill" class="mono-pill">-</span>
+          </div>
+          <div id="clients-list" class="clients-list">
+            <p class="empty-msg">아직 연결된 수신기가 없습니다.</p>
+          </div>
+        </article>
+      </section>
+
+      <!-- Right Column: Audio Source, Codec, Latency, Media Controls -->
+      <section class="col">
+        <article class="card">
+          <div class="card-head">
+            <h2>PC 오디오 소스 (가상 드라이버 불필요)</h2>
+          </div>
+          <label class="field-label" for="device-select">WASAPI 출력 장치</label>
+          <div class="select-row">
+            <select id="device-select"></select>
+            <button id="refresh-dev-btn" class="btn btn-secondary" title="장치 새로고침">↻</button>
+          </div>
+
+          <div class="meters">
+            <div class="meter-row">
+              <span>L</span>
+              <div class="meter-track"><div id="meter-l" class="meter-fill"></div></div>
+            </div>
+            <div class="meter-row">
+              <span>R</span>
+              <div class="meter-track"><div id="meter-r" class="meter-fill"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>오디오 품질 &amp; 코덱</h2>
+            <span id="format-summary" class="mono-pill">48 kHz · Stereo</span>
+          </div>
+          <div class="seg-group" id="codec-group">
+            <button class="seg-btn active" data-codec="opus">
+              <strong>Opus</strong>
+              <span>저지연 압축 + 패킷복구(FEC)</span>
+            </button>
+            <button class="seg-btn" data-codec="pcm">
+              <strong>PCM 무손실</strong>
+              <span>48kHz / 16-bit 비압축</span>
+            </button>
+          </div>
+
+          <div id="bitrate-section" class="bitrate-section">
+            <label class="field-label">Opus 비트레이트</label>
+            <div class="pill-group" id="bitrate-group">
+              <button class="chip" data-br="64000">64k</button>
+              <button class="chip active" data-br="128000">128k</button>
+              <button class="chip" data-br="192000">192k</button>
+              <button class="chip" data-br="256000">256k</button>
+              <button class="chip" data-br="320000">320k</button>
+            </div>
+          </div>
+
+          <label class="field-label" style="margin-top: 16px;">지연 모드 (Latency Mode)</label>
+          <div class="seg-group three" id="latency-group">
+            <button class="seg-btn" data-mode="game">
+              <strong>Game</strong>
+              <span>초저지연 (~25ms · 10ms)</span>
+            </button>
+            <button class="seg-btn active" data-mode="auto">
+              <strong>Auto</strong>
+              <span>균형 (~55ms · 20ms)</span>
+            </button>
+            <button class="seg-btn" data-mode="music">
+              <strong>Music</strong>
+              <span>고안정 (~110ms · 20ms)</span>
+            </button>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <h2>PC 미디어 &amp; 마스터 볼륨</h2>
+          </div>
+          <div class="now-playing">
+            <div>
+              <div id="np-title" class="np-title">재생 중인 미디어 없음</div>
+              <div id="np-artist" class="np-artist">Windows 미디어 세션 연동 대기</div>
+            </div>
+            <div class="media-btns">
+              <button class="icon-btn" data-media="prev" title="이전 곡">⏮</button>
+              <button class="icon-btn primary" data-media="play_pause" title="재생/일시정지">⏯</button>
+              <button class="icon-btn" data-media="next" title="다음 곡">⏭</button>
+            </div>
+          </div>
+          <div class="vol-row">
+            <button id="mute-btn" class="icon-btn" title="음소거">🔊</button>
+            <input id="vol-slider" type="range" min="0" max="100" value="100" />
+            <span id="vol-label" class="mono-pill">100%</span>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>

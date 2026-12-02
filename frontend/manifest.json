@@ -1,0 +1,9 @@
+{
+  "name": "MyAudioCast",
+  "short_name": "AudioCast",
+  "description": "PC 오디오를 iPhone으로 초저지연·무손실 실시간 스트리밍",
+  "start_url": "/receiver",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16"
+}

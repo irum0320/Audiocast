@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#080c14" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>MyAudioCast Receiver</title>
+  <link rel="stylesheet" href="/static/receiver.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="head">
+      <div>
+        <h1>MyAudioCast</h1>
+        <p id="conn-status" class="status">PC에 연결 중...</p>
+      </div>
+      <span id="codec-pill" class="badge">OPUS</span>
+    </header>
+
+    <section class="hero-card">
+      <div class="seg two" id="engine-seg" style="margin-bottom: 12px;">
+        <button class="seg-btn active" data-engine="ws">초저지연 (WebSocket)<small>~25-55ms · Opus/PCM</small></button>
+        <button class="seg-btn" data-engine="http">화면 꺼짐 안전 (AAC)<small>~0.8s · 백그라운드 유지</small></button>
+      </div>
+      <button id="listen-btn" class="listen-btn" disabled>
+        <span class="btn-icon">▶</span>
+        <span id="listen-label">탭하여 PC 오디오 듣기</span>
+      </button>
+      <div class="local-vol">
+        <span>📱 폰 볼륨</span>
+        <input id="local-vol" type="range" min="0" max="100" value="100" />
+        <span id="local-vol-val" class="mono">100%</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>PC 미디어 제어</h2>
+      <div class="np-box">
+        <div id="np-title" class="np-title">재생 중인 미디어 없음</div>
+        <div id="np-artist" class="np-artist">-</div>
+      </div>
+      <div class="transport">
+        <button class="t-btn" data-media="prev">⏮</button>
+        <button class="t-btn play" data-media="play_pause">⏯</button>
+        <button class="t-btn" data-media="next">⏭</button>
+      </div>
+      <div class="pc-vol">
+        <button id="pc-mute-btn" class="mini-btn">🔊</button>
+        <input id="pc-vol" type="range" min="0" max="100" value="100" />
+        <span id="pc-vol-val" class="mono">100%</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>음질 &amp; 지연 모드</h2>
+      <div class="seg two" id="codec-seg">
+        <button class="seg-btn active" data-codec="opus">Opus (저지연+FEC)</button>
+        <button class="seg-btn" data-codec="pcm">PCM 무손실</button>
+      </div>
+      <div id="br-row" class="chips">
+        <button class="chip" data-br="64000">64k</button>
+        <button class="chip active" data-br="128000">128k</button>
+        <button class="chip" data-br="192000">192k</button>
+        <button class="chip" data-br="256000">256k</button>
+        <button class="chip" data-br="320000">320k</button>
+      </div>
+      <div class="seg three" id="lat-seg" style="margin-top: 12px;">
+        <button class="seg-btn" data-mode="game">Game<small>~25ms</small></button>
+        <button class="seg-btn active" data-mode="auto">Auto<small>~55ms</small></button>
+        <button class="seg-btn" data-mode="music">Music<small>~110ms</small></button>
+      </div>
+    </section>
+
+    <footer class="stats">
+      <div><span>RTT</span><strong id="stat-rtt">-</strong></div>
+      <div><span>Buffer</span><strong id="stat-buf">-</strong></div>
+      <div><span>Packets</span><strong id="stat-pkts">0</strong></div>
+      <div><span>FEC 복구</span><strong id="stat-fec">0</strong></div>
+    </footer>
+  </div>
+
+  <audio id="ws-audio-sink" playsinline style="display:none"></audio>
+  <audio id="http-audio" playsinline preload="none" style="display:none"></audio>
+
+  <script src="/static/opus-decoder.min.js"></script>
+  <script src="/static/receiver.js"></script>
+</body>
+</html>

@@ -1,0 +1,151 @@
+import Foundation
+
+enum AudioCodec: String, CaseIterable, Identifiable {
+    case opus
+    case pcm
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .opus: return "Opus (저지연+FEC)"
+        case .pcm: return "PCM 무손실"
+        }
+    }
+}
+
+enum LatencyMode: String, CaseIterable, Identifiable {
+    case game
+    case auto
+    case music
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .game: return "Game"
+        case .auto: return "Auto"
+        case .music: return "Music"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .game: return "~25ms"
+        case .auto: return "~55ms"
+        case .music: return "~110ms"
+        }
+    }
+
+    var frameMs: Int {
+        switch self {
+        case .game: return 10
+        case .auto: return 20
+        case .music: return 20
+        }
+    }
+
+    var preferredIOBufferDuration: TimeInterval {
+        switch self {
+        case .game: return 0.005
+        case .auto: return 0.010
+        case .music: return 0.020
+        }
+    }
+
+    var targetPrebufferFrames: Int {
+        switch self {
+        case .game: return 2
+        case .auto: return 3
+        case .music: return 5
+        }
+    }
+
+    var maxQueuedBuffers: Int {
+        switch self {
+        case .game: return 6
+        case .auto: return 8
+        case .music: return 12
+        }
+    }
+}
+
+struct NowPlayingInfo: Codable, Equatable {
+    let title: String
+    let artist: String
+    let album: String
+    let playing: Bool
+}
+
+struct DiscoveredPC: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let host: String
+    let port: Int
+}
+
+struct AudioPacket {
+    static let magicByte: UInt8 = 0xAC
+    static let typeOpus: UInt8 = 0x01
+    static let typePCM: UInt8 = 0x02
+    static let headerSize = 16
+
+    let pktType: UInt8
+    let seq: UInt32
+    let timestampUs: UInt64
+    let payload: Data
+    let fecPayload: Data?
+
+    static func parse(_ data: Data) -> AudioPacket? {
+        guard data.count >= headerSize else { return nil }
+        return data.withUnsafeBytes { raw -> AudioPacket? in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return nil
+            }
+            guard base[0] == magicByte else { return nil }
+            let pktType = base[1]
+            let seq = readUInt32LE(base, offset: 2)
+            let timestampUs = readUInt64LE(base, offset: 6)
+            let payloadLen = Int(readUInt16LE(base, offset: 14))
+            let payloadEnd = headerSize + payloadLen
+            guard data.count >= payloadEnd else { return nil }
+
+            let payload = data.subdata(in: headerSize..<payloadEnd)
+            var fecPayload: Data? = nil
+            if pktType == typeOpus, data.count >= payloadEnd + 3 {
+                let hasFec = base[payloadEnd]
+                let fecLen = Int(readUInt16LE(base, offset: payloadEnd + 1))
+                let fecStart = payloadEnd + 3
+                if hasFec == 1, fecLen > 0, data.count >= fecStart + fecLen {
+                    fecPayload = data.subdata(in: fecStart..<(fecStart + fecLen))
+                }
+            }
+            return AudioPacket(
+                pktType: pktType,
+                seq: seq,
+                timestampUs: timestampUs,
+                payload: payload,
+                fecPayload: fecPayload
+            )
+        }
+    }
+
+    private static func readUInt16LE(_ ptr: UnsafePointer<UInt8>, offset: Int) -> UInt16 {
+        UInt16(ptr[offset]) | (UInt16(ptr[offset + 1]) << 8)
+    }
+
+    private static func readUInt32LE(_ ptr: UnsafePointer<UInt8>, offset: Int) -> UInt32 {
+        UInt32(ptr[offset])
+            | (UInt32(ptr[offset + 1]) << 8)
+            | (UInt32(ptr[offset + 2]) << 16)
+            | (UInt32(ptr[offset + 3]) << 24)
+    }
+
+    private static func readUInt64LE(_ ptr: UnsafePointer<UInt8>, offset: Int) -> UInt64 {
+        var val: UInt64 = 0
+        for i in 0..<8 {
+            val |= UInt64(ptr[offset + i]) << (UInt64(i) * 8)
+        }
+        return val
+    }
+}
