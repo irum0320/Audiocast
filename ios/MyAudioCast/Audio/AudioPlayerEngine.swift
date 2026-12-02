@@ -159,7 +159,7 @@ final class AudioPlayerEngine {
                 try? self.engine.start()
             }
 
-            let isGap = self.lastSeq.map { packet.seq > $0 &+ 1 } ?? false
+            let isGap = self.lastSeq.map { packet.seq > ($0 &+ 1) } ?? false
             self.lastSeq = packet.seq
             var recovered = false
 

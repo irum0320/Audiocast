@@ -90,7 +90,7 @@ final class OpusPacketDecoder {
 
         var consumed = false
         var error: NSError?
-        converter.convert(to: outBuffer, error: &error) { _, outStatus in
+        _ = converter.convert(to: outBuffer, error: &error) { _, outStatus in
             if consumed {
                 outStatus.pointee = .noDataNow
                 return nil

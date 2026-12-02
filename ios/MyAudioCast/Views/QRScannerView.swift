@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UIKit
 
 struct QRScannerView: UIViewControllerRepresentable {
     let onScan: (String) -> Void
