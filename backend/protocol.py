@@ -15,9 +15,9 @@ HEADER_SIZE = HEADER_STRUCT.size  # 16 bytes
 FEC_PREFIX_STRUCT = struct.Struct("<BH")
 
 LATENCY_PRESETS: dict[str, dict[str, int | float | str]] = {
-    "game": {"label": "Game (초저지연)", "frame_ms": 10, "target_buffer_ms": 25},
-    "auto": {"label": "Auto (균형)", "frame_ms": 20, "target_buffer_ms": 55},
-    "music": {"label": "Music (안정)", "frame_ms": 20, "target_buffer_ms": 110},
+    "game": {"label": "Game (초저지연)", "frame_ms": 10, "target_buffer_ms": 15},
+    "auto": {"label": "Auto (균형)", "frame_ms": 10, "target_buffer_ms": 30},
+    "music": {"label": "Music (안정)", "frame_ms": 20, "target_buffer_ms": 70},
 }
 
 VALID_CODECS = ("opus", "pcm")

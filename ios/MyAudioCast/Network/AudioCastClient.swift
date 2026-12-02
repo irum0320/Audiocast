@@ -16,7 +16,7 @@ final class AudioCastClient: ObservableObject {
 
     @Published var codec: AudioCodec = .opus
     @Published var bitrate: Int = 128_000
-    @Published var frameMs: Int = 20
+    @Published var frameMs: Int = 10
     @Published var latencyMode: LatencyMode = .auto
     @Published var mixWithOthers = false
 
@@ -29,19 +29,20 @@ final class AudioCastClient: ObservableObject {
 
     @Published var rttMs: Int?
     @Published var bufferedMs: Int = 0
+    @Published var outputLatencyMs: Int = 0
+    @Published var isBluetoothOutput: Bool = false
     @Published var packetCount: Int = 0
     @Published var fecCount: Int = 0
 
-    private let player = AudioPlayerEngine()
+    private nonisolated let player = AudioPlayerEngine()
     private let nowPlayingMgr = NowPlayingManager()
 
     private var urlSession: URLSession?
     private var wsTask: URLSessionWebSocketTask?
     private var pingTimer: Timer?
+    private var statsTimer: Timer?
     private var pingStartTimes: [String: Date] = [:]
 
-    private var rawPacketCounter = 0
-    private var rawFecCounter = 0
     private var pendingAutoListen = false
 
     init() {
@@ -89,6 +90,8 @@ final class AudioCastClient: ObservableObject {
     func disconnect(stopAudio: Bool = true) {
         pingTimer?.invalidate()
         pingTimer = nil
+        statsTimer?.invalidate()
+        statsTimer = nil
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
         urlSession?.invalidateAndCancel()
@@ -110,10 +113,9 @@ final class AudioCastClient: ObservableObject {
 
     func startListening() {
         guard isConnected else { return }
-        rawPacketCounter = 0
-        rawFecCounter = 0
         packetCount = 0
         fecCount = 0
+        bufferedMs = 0
         player.start(
             frameMs: frameMs,
             latencyMode: latencyMode,
@@ -123,13 +125,17 @@ final class AudioCastClient: ObservableObject {
         isListening = true
         sendJSON(["type": "listen", "enabled": true])
         nowPlayingMgr.update(nowPlaying: nowPlaying, isListening: true)
+        startStatsTimer()
     }
 
     func stopListening() {
         isListening = false
+        statsTimer?.invalidate()
+        statsTimer = nil
         sendJSON(["type": "listen", "enabled": false])
         player.stop()
         bufferedMs = 0
+        outputLatencyMs = 0
         nowPlayingMgr.clear()
     }
 
@@ -183,49 +189,57 @@ final class AudioCastClient: ObservableObject {
         }
     }
 
-    private func receiveLoop(for task: URLSessionWebSocketTask) {
+    private nonisolated func receiveLoop(for task: URLSessionWebSocketTask) {
         task.receive { [weak self] result in
-            Task { @MainActor in
-                guard let self = self, self.wsTask === task else { return }
-                switch result {
-                case .success(let message):
-                    switch message {
-                    case .data(let data):
-                        self.handleBinaryFrame(data)
-                    case .string(let text):
+            guard let self = self else { return }
+            switch result {
+            case .success(let message):
+                switch message {
+                case .data(let data):
+                    self.player.enqueueRawData(data)
+                case .string(let text):
+                    Task { @MainActor [weak self] in
+                        guard let self = self, self.wsTask === task else { return }
                         self.handleTextMessage(text)
-                    @unknown default:
-                        break
                     }
-                    self.receiveLoop(for: task)
-                case .failure(let error):
-                    self.isConnected = false
-                    self.statusText = "연결 끊김: \(error.localizedDescription)"
-                    if self.isListening {
-                        self.stopListening()
-                    }
+                @unknown default:
+                    break
+                }
+                self.receiveLoop(for: task)
+            case .failure(let error):
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.wsTask === task else { return }
+                    self.handleSocketFailure(error)
                 }
             }
         }
     }
 
-    private func handleBinaryFrame(_ data: Data) {
-        guard isListening, let pkt = AudioPacket.parse(data) else { return }
-        let frameDur = frameMs
-        player.enqueue(packet: pkt) { [weak self] queued, recovered in
-            Task { @MainActor in
-                guard let self = self else { return }
-                self.rawPacketCounter += 1
-                if recovered {
-                    self.rawFecCounter += 1
-                }
-                if self.rawPacketCounter % 5 == 0 {
-                    self.packetCount = self.rawPacketCounter
-                    self.fecCount = self.rawFecCounter
-                    self.bufferedMs = queued * frameDur
-                }
+    private func handleSocketFailure(_ error: Error) {
+        isConnected = false
+        statusText = "연결 끊김: \(error.localizedDescription)"
+        if isListening {
+            stopListening()
+        }
+    }
+
+    private func startStatsTimer() {
+        statsTimer?.invalidate()
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshStats()
             }
         }
+    }
+
+    private func refreshStats() {
+        guard isListening else { return }
+        let snap = player.snapshotStats()
+        bufferedMs = snap.bufferedMs
+        packetCount = snap.packetCount
+        fecCount = snap.fecCount
+        outputLatencyMs = snap.outputLatencyMs
+        isBluetoothOutput = snap.isBluetooth
     }
 
     private func handleTextMessage(_ text: String) {
@@ -280,6 +294,7 @@ final class AudioCastClient: ObservableObject {
             }
             if let fms = json["frame_ms"] as? Int {
                 frameMs = fms
+                player.updateSettings(frameMs: fms, latencyMode: latencyMode, mixWithOthers: mixWithOthers)
             }
 
         case "latency_mode_updated":

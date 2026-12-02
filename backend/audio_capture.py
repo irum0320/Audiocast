@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import ctypes
 import logging
+import sys
 import threading
 import time
 from typing import Awaitable, Callable
@@ -26,7 +28,7 @@ log = logging.getLogger("myaudiocast.audio")
 
 TARGET_SAMPLE_RATE = 48_000
 TARGET_CHANNELS = 2
-MAX_RING_SECONDS = 0.20  # Cap buffered audio to keep latency tightly bounded
+MAX_RING_SECONDS = 0.05  # Cap buffered audio to keep latency tightly bounded
 
 
 class _ByteChunkSink:
@@ -113,6 +115,9 @@ class AudioEngine:
         self._aac_listeners: set[Callable[[bytes], Awaitable[None] | None]] = set()
         self.hls = LiveHlsMuxer()
         self._pump_task: asyncio.Task[None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._data_event: asyncio.Event | None = None
+        self._win_timer_enabled = False
         self._running = False
 
     @property
@@ -207,7 +212,7 @@ class AudioEngine:
         ctx.layout = "stereo"
         ctx.format = "flt"
         ctx.bit_rate = self._bitrate
-        ctx.options = {"frame_duration": str(self._frame_ms)}
+        ctx.options = {"frame_duration": str(self._frame_ms), "application": "lowdelay"}
         ctx.open()
         self._opus_ctx = ctx
         self._prev_opus_packet = None
@@ -285,7 +290,7 @@ class AudioEngine:
         for fmt in (pyaudio.paFloat32, pyaudio.paInt16):
             try:
                 self._device_format = fmt
-                frames_per_buf = max(256, int(self._device_rate * 0.01))
+                frames_per_buf = max(240, int(self._device_rate * 0.005))
                 self._stream = self._pa.open(
                     format=fmt,
                     channels=self._device_channels,
@@ -349,11 +354,18 @@ class AudioEngine:
             while self._ring_samples > self._max_ring_samples and self._ring:
                 dropped = self._ring.popleft()
                 self._ring_samples -= len(dropped)
+            enough = self._ring_samples >= (TARGET_SAMPLE_RATE * self._frame_ms) // 1000
+
+        if enough and self._loop is not None and self._data_event is not None:
+            try:
+                self._loop.call_soon_threadsafe(self._data_event.set)
+            except RuntimeError:
+                pass
 
         return (None, pyaudio.paContinue)
 
     def _pop_frame(self, needed: int) -> np.ndarray:
-        """Pop exact `needed` stereo float32 frames, padding/emitting silence if dry."""
+        """Pop exact `needed` stereo float32 frames, trimming stale backlog and padding silence if dry."""
         with self._lock:
             if self._ring_samples < needed:
                 if self._ring_samples == 0:
@@ -364,6 +376,21 @@ class AudioEngine:
                 joined = np.concatenate(avail, axis=0)
                 pad = np.zeros((needed - len(joined), TARGET_CHANNELS), dtype=np.float32)
                 return np.concatenate([joined, pad], axis=0)
+
+            trim_limit = max(needed * 2, int(TARGET_SAMPLE_RATE * 0.03))
+            while self._ring_samples > trim_limit and self._ring:
+                excess = self._ring_samples - trim_limit
+                head = self._ring[0]
+                if len(head) <= excess and (self._ring_samples - len(head)) >= needed:
+                    self._ring.popleft()
+                    self._ring_samples -= len(head)
+                else:
+                    drop = min(excess, self._ring_samples - needed, len(head))
+                    if drop <= 0:
+                        break
+                    self._ring[0] = head[drop:]
+                    self._ring_samples -= drop
+                    break
 
             collected: list[np.ndarray] = []
             remaining = needed
@@ -455,6 +482,14 @@ class AudioEngine:
         if self._running:
             return
         self._running = True
+        self._loop = asyncio.get_running_loop()
+        self._data_event = asyncio.Event()
+        if sys.platform == "win32" and not self._win_timer_enabled:
+            try:
+                ctypes.WinDLL("winmm").timeBeginPeriod(1)
+                self._win_timer_enabled = True
+            except Exception:
+                pass
         self._init_opus()
         try:
             self._open_stream(None)
@@ -471,6 +506,8 @@ class AudioEngine:
             except asyncio.CancelledError:
                 pass
             self._pump_task = None
+        self._data_event = None
+        self._loop = None
         if self._stream is not None:
             try:
                 self._stream.stop_stream()
@@ -484,61 +521,84 @@ class AudioEngine:
             except Exception:
                 pass
             self._pa = None
+        if sys.platform == "win32" and self._win_timer_enabled:
+            try:
+                ctypes.WinDLL("winmm").timeEndPeriod(1)
+            except Exception:
+                pass
+            self._win_timer_enabled = False
+
+    @staticmethod
+    async def _dispatch(
+        listeners: set[Callable[[bytes], Awaitable[None] | None]], payloads: list[bytes]
+    ) -> None:
+        for item in payloads:
+            for cb in list(listeners):
+                try:
+                    res = cb(item)
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception:
+                    pass
+
+    async def _emit_pcm_frame(self, pcm: np.ndarray) -> None:
+        peak_l = float(np.max(np.abs(pcm[:, 0])))
+        peak_r = float(np.max(np.abs(pcm[:, 1])))
+        self._levels = (min(1.0, peak_l), min(1.0, peak_r))
+
+        if self._listeners:
+            try:
+                await self._dispatch(self._listeners, self.encode_frame(pcm))
+            except Exception as exc:
+                log.warning("Audio encode error: %s", exc)
+
+        if self._aac_listeners:
+            try:
+                await self._dispatch(self._aac_listeners, self.encode_aac_chunk(pcm))
+            except Exception as exc:
+                log.warning("AAC encode error: %s", exc)
+
+        if self.hls.is_active:
+            try:
+                self.hls.push_pcm(pcm)
+            except Exception as exc:
+                log.warning("HLS mux error: %s", exc)
 
     async def _pump_loop(self) -> None:
-        next_tick = time.perf_counter()
         while self._running:
             frame_ms = self._frame_ms
             frame_samples = (TARGET_SAMPLE_RATE * frame_ms) // 1000
-            next_tick += frame_ms / 1000.0
-            now = time.perf_counter()
-            if next_tick < now - 0.1:
-                next_tick = now
+            frame_s = frame_ms / 1000.0
 
-            if self._streaming:
-                pcm = self._pop_frame(frame_samples)
-                peak_l = float(np.max(np.abs(pcm[:, 0])))
-                peak_r = float(np.max(np.abs(pcm[:, 1])))
-                self._levels = (min(1.0, peak_l), min(1.0, peak_r))
-
-                if self._listeners:
-                    try:
-                        wire_packets = self.encode_frame(pcm)
-                        for pkt in wire_packets:
-                            for cb in list(self._listeners):
-                                try:
-                                    res = cb(pkt)
-                                    if asyncio.iscoroutine(res):
-                                        await res
-                                except Exception:
-                                    pass
-                    except Exception as exc:
-                        log.warning("Audio encode error: %s", exc)
-
-                if self._aac_listeners:
-                    try:
-                        aac_chunks = self.encode_aac_chunk(pcm)
-                        for chunk in aac_chunks:
-                            for cb in list(self._aac_listeners):
-                                try:
-                                    res = cb(chunk)
-                                    if asyncio.iscoroutine(res):
-                                        await res
-                                except Exception:
-                                    pass
-                    except Exception as exc:
-                        log.warning("AAC encode error: %s", exc)
-
-                if self.hls.is_active:
-                    try:
-                        self.hls.push_pcm(pcm)
-                    except Exception as exc:
-                        log.warning("HLS mux error: %s", exc)
-            else:
+            if not self._streaming:
                 self._levels = (0.0, 0.0)
+                await asyncio.sleep(frame_s)
+                continue
 
-            sleep_s = next_tick - time.perf_counter()
-            if sleep_s > 0:
-                await asyncio.sleep(sleep_s)
-            else:
-                await asyncio.sleep(0)
+            with self._lock:
+                avail = self._ring_samples
+            if avail < frame_samples and self._data_event is not None:
+                self._data_event.clear()
+                with self._lock:
+                    avail = self._ring_samples
+                if avail < frame_samples:
+                    try:
+                        await asyncio.wait_for(self._data_event.wait(), timeout=frame_s)
+                    except asyncio.TimeoutError:
+                        pass
+
+            emitted = 0
+            while self._running and self._streaming:
+                frame_ms = self._frame_ms
+                frame_samples = (TARGET_SAMPLE_RATE * frame_ms) // 1000
+                with self._lock:
+                    avail = self._ring_samples
+                if avail < frame_samples:
+                    if emitted == 0:
+                        await self._emit_pcm_frame(self._pop_frame(frame_samples))
+                    break
+                await self._emit_pcm_frame(self._pop_frame(frame_samples))
+                emitted += 1
+                if emitted >= 2:
+                    await asyncio.sleep(0)
+                    break

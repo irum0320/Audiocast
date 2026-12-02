@@ -7,9 +7,9 @@
   const PKT_PCM = 0x02;
 
   const BUFFER_TARGETS_SEC = {
-    game: 0.025,
-    auto: 0.055,
-    music: 0.110,
+    game: 0.015,
+    auto: 0.030,
+    music: 0.070,
   };
 
   let ws = null;
@@ -98,7 +98,7 @@
       await opusDecoder.ready;
       opusReady = true;
     }
-    nextPlayTime = audioCtx.currentTime + (BUFFER_TARGETS_SEC[latencyMode] || 0.055);
+    nextPlayTime = audioCtx.currentTime + (BUFFER_TARGETS_SEC[latencyMode] || 0.030);
   }
 
   function scheduleChannels(channels, frameRate) {
@@ -112,7 +112,7 @@
     }
 
     const now = audioCtx.currentTime;
-    const target = BUFFER_TARGETS_SEC[latencyMode] || 0.055;
+    const target = BUFFER_TARGETS_SEC[latencyMode] || 0.030;
 
     // Resync smoothly on underrun or excessive drift
     if (nextPlayTime < now - 0.005) {

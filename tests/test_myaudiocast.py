@@ -65,8 +65,9 @@ class TestProtocol(unittest.TestCase):
 class TestAudioEncoding(unittest.TestCase):
     def test_opus_10ms_and_20ms_and_pcm_switching(self) -> None:
         engine = AudioEngine()
-        # 20ms (960 samples)
-        engine.set_latency_mode("auto")
+        # 20ms (960 samples) in Music mode
+        engine.set_latency_mode("music")
+        self.assertEqual(engine.frame_ms, 20)
         t20 = np.arange(960, dtype=np.float32) / TARGET_SAMPLE_RATE
         tone20 = 0.25 * np.sin(2 * np.pi * 440.0 * t20)
         stereo20 = np.stack([tone20, tone20], axis=1)
@@ -81,7 +82,9 @@ class TestAudioEncoding(unittest.TestCase):
         parsed2 = unpack_audio_packet(pkts2[0])
         self.assertEqual(parsed2["fec_payload"], parsed1["payload"])
 
-        # 10ms Game mode (480 samples)
+        # 10ms Auto & Game modes (480 samples)
+        engine.set_latency_mode("auto")
+        self.assertEqual(engine.frame_ms, 10)
         engine.set_latency_mode("game")
         self.assertEqual(engine.frame_ms, 10)
         pkts_game = engine.encode_frame(stereo20[:480])
@@ -94,6 +97,17 @@ class TestAudioEncoding(unittest.TestCase):
         parsed_pcm = unpack_audio_packet(pkts_pcm[0])
         self.assertEqual(parsed_pcm["pkt_type"], PKT_PCM)
         self.assertEqual(len(parsed_pcm["payload"]), 480 * 2 * 2)
+
+    def test_ring_buffer_trims_stale_backlog(self) -> None:
+        engine = AudioEngine()
+        chunk = np.zeros((480, 2), dtype=np.float32)
+        with engine._lock:
+            for _ in range(12):  # 120ms backlog
+                engine._ring.append(chunk.copy())
+                engine._ring_samples += len(chunk)
+        popped = engine._pop_frame(480)
+        self.assertEqual(len(popped), 480)
+        self.assertLessEqual(engine._ring_samples, 1440)
 
     def test_wasapi_loopback_enumeration(self) -> None:
         engine = AudioEngine()

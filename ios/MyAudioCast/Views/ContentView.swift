@@ -356,9 +356,9 @@ struct ContentView: View {
     private var statsBar: some View {
         HStack {
             statCell(title: "RTT", value: client.rttMs.map { "\($0)ms" } ?? "-")
-            statCell(title: "Buffer", value: "\(client.bufferedMs)ms")
-            statCell(title: "Packets", value: "\(client.packetCount)")
-            statCell(title: "FEC 복구", value: "\(client.fecCount)")
+            statCell(title: "Buf", value: "\(client.bufferedMs)ms")
+            statCell(title: "Out", value: "\(client.outputLatencyMs)ms\(client.isBluetoothOutput ? " BT" : "")")
+            statCell(title: "FEC", value: "\(client.fecCount)")
         }
         .padding(12)
         .background(cardBg)

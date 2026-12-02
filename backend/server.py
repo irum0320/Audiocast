@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import socket
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -402,8 +403,20 @@ class MyAudioCastServer:
         )
 
     # ---- WebSocket handlers ----
+    @staticmethod
+    def _enable_tcp_nodelay(request: web.Request) -> None:
+        if request.transport is None:
+            return
+        sock = request.transport.get_extra_info("socket")
+        if sock is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
     async def _handle_ws_receiver(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse(heartbeat=15.0)
+        self._enable_tcp_nodelay(request)
+        ws = web.WebSocketResponse(heartbeat=15.0, compress=False)
         await ws.prepare(request)
 
         cid = uuid.uuid4().hex[:8]
@@ -467,7 +480,8 @@ class MyAudioCastServer:
         return ws
 
     async def _handle_ws_dashboard(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse(heartbeat=15.0)
+        self._enable_tcp_nodelay(request)
+        ws = web.WebSocketResponse(heartbeat=15.0, compress=False)
         await ws.prepare(request)
         self.dashboards.add(ws)
         await ws.send_str(

@@ -11,12 +11,18 @@ final class OpusPacketDecoder {
     private var currentFrameMs: Int = 0
     private var framesPerPacket: AVAudioFrameCount = 960
 
-    func configure(sampleRate: Double = 48000.0, channels: AVAudioChannelCount = 2, frameMs: Int = 20) {
-        if sampleRate == currentSampleRate && channels == currentChannels && frameMs == currentFrameMs && converter != nil {
+    func configure(
+        sampleRate: Double = 48000.0,
+        channels: AVAudioChannelCount = 2,
+        frameMs: Int = 10,
+        framesPerPacketOverride: AVAudioFrameCount? = nil
+    ) {
+        let fpp = framesPerPacketOverride ?? AVAudioFrameCount((Int(sampleRate) * frameMs) / 1000)
+        if sampleRate == currentSampleRate && channels == currentChannels && fpp == framesPerPacket && converter != nil {
+            self.currentFrameMs = frameMs
             return
         }
 
-        let fpp = AVAudioFrameCount((Int(sampleRate) * frameMs) / 1000)
         var inputDesc = AudioStreamBasicDescription(
             mSampleRate: sampleRate,
             mFormatID: kAudioFormatOpus,
@@ -55,9 +61,41 @@ final class OpusPacketDecoder {
         converter?.reset()
     }
 
+    private func detectFramesPerPacket(from opusData: Data) -> AVAudioFrameCount? {
+        guard let toc = opusData.first else { return nil }
+        let config = Int(toc >> 3)
+        let baseFrames: Int
+        if config >= 16 {
+            baseFrames = [120, 240, 480, 960][config & 3]
+        } else if config >= 12 {
+            baseFrames = [480, 960][config & 1]
+        } else {
+            baseFrames = [480, 960, 1920, 2880][config & 3]
+        }
+        let code = toc & 0x03
+        let count: Int
+        if code == 0 {
+            count = 1
+        } else if code == 1 || code == 2 {
+            count = 2
+        } else if opusData.count >= 2 {
+            count = max(1, Int(opusData[1] & 0x3F))
+        } else {
+            count = 1
+        }
+        return AVAudioFrameCount(baseFrames * count)
+    }
+
     func decode(_ opusData: Data) -> AVAudioPCMBuffer? {
-        guard !opusData.isEmpty,
-              let converter = converter,
+        guard !opusData.isEmpty else { return nil }
+
+        if let detected = detectFramesPerPacket(from: opusData), detected != framesPerPacket {
+            let sr = currentSampleRate > 0 ? currentSampleRate : 48000.0
+            let ch = currentChannels > 0 ? currentChannels : 2
+            configure(sampleRate: sr, channels: ch, frameMs: max(5, Int(detected) / 48), framesPerPacketOverride: detected)
+        }
+
+        guard let converter = converter,
               let inputFormat = inputFormat,
               let outputFormat = outputFormat
         else {

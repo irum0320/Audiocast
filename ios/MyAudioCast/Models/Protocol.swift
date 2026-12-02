@@ -1,6 +1,6 @@
 import Foundation
 
-enum AudioCodec: String, CaseIterable, Identifiable {
+enum AudioCodec: String, CaseIterable, Identifiable, Sendable {
     case opus
     case pcm
 
@@ -14,7 +14,7 @@ enum AudioCodec: String, CaseIterable, Identifiable {
     }
 }
 
-enum LatencyMode: String, CaseIterable, Identifiable {
+enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
     case game
     case auto
     case music
@@ -31,16 +31,16 @@ enum LatencyMode: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .game: return "~25ms"
-        case .auto: return "~55ms"
-        case .music: return "~110ms"
+        case .game: return "~15ms"
+        case .auto: return "~30ms"
+        case .music: return "~70ms"
         }
     }
 
     var frameMs: Int {
         switch self {
         case .game: return 10
-        case .auto: return 20
+        case .auto: return 10
         case .music: return 20
         }
     }
@@ -48,29 +48,29 @@ enum LatencyMode: String, CaseIterable, Identifiable {
     var preferredIOBufferDuration: TimeInterval {
         switch self {
         case .game: return 0.005
-        case .auto: return 0.010
-        case .music: return 0.020
+        case .auto: return 0.005
+        case .music: return 0.010
         }
     }
 
-    var targetPrebufferFrames: Int {
+    var targetBufferMs: Int {
         switch self {
-        case .game: return 2
-        case .auto: return 3
-        case .music: return 5
+        case .game: return 15
+        case .auto: return 30
+        case .music: return 70
         }
     }
 
-    var maxQueuedBuffers: Int {
+    var maxBufferMs: Int {
         switch self {
-        case .game: return 6
-        case .auto: return 8
-        case .music: return 12
+        case .game: return 30
+        case .auto: return 60
+        case .music: return 120
         }
     }
 }
 
-struct NowPlayingInfo: Codable, Equatable {
+struct NowPlayingInfo: Codable, Equatable, Sendable {
     let title: String
     let artist: String
     let album: String
@@ -84,7 +84,7 @@ struct DiscoveredPC: Identifiable, Hashable {
     let port: Int
 }
 
-struct AudioPacket {
+struct AudioPacket: Sendable {
     static let magicByte: UInt8 = 0xAC
     static let typeOpus: UInt8 = 0x01
     static let typePCM: UInt8 = 0x02
