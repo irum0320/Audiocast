@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -123,13 +123,78 @@ fn extract_trycloudflare_url(line: &str) -> Option<String> {
 struct TunnelInner {
     enabled: bool,
     base_url: Option<String>,
-    child: Option<Child>,
-    reader_task: Option<JoinHandle<()>>,
+    status: String,
+    supervisor: Option<JoinHandle<()>>,
 }
 
 pub struct PublicTunnel {
     port: u16,
     inner: Arc<Mutex<TunnelInner>>,
+}
+
+#[cfg(windows)]
+mod job {
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    struct JobHandle(HANDLE);
+    unsafe impl Send for JobHandle {}
+    unsafe impl Sync for JobHandle {}
+
+    static JOB: OnceLock<Option<JobHandle>> = OnceLock::new();
+
+    fn job() -> Option<HANDLE> {
+        JOB.get_or_init(|| unsafe {
+            let h = CreateJobObjectW(None, None).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                h,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .ok()?;
+            Some(JobHandle(h))
+        })
+        .as_ref()
+        .map(|j| j.0)
+    }
+
+    /// Ties the child to this process: when myaudiocast exits for any reason
+    /// (Ctrl+C, closing the console window, crash) Windows kills cloudflared too.
+    pub fn bind_child(raw: std::os::windows::io::RawHandle) {
+        if let Some(j) = job() {
+            unsafe {
+                let _ = AssignProcessToJobObject(j, HANDLE(raw));
+            }
+        }
+    }
+}
+
+/// Kill cloudflared processes left over from a previous run that still point at our port.
+fn kill_stale_cloudflared(port: u16) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = format!(
+            "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | Where-Object {{ $_.CommandLine -like '*127.0.0.1:{port}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    #[cfg(not(windows))]
+    let _ = port;
 }
 
 impl PublicTunnel {
@@ -139,8 +204,8 @@ impl PublicTunnel {
             inner: Arc::new(Mutex::new(TunnelInner {
                 enabled: false,
                 base_url: None,
-                child: None,
-                reader_task: None,
+                status: "off".to_string(),
+                supervisor: None,
             })),
         })
     }
@@ -153,58 +218,105 @@ impl PublicTunnel {
         self.inner.lock().enabled
     }
 
+    pub fn status(&self) -> String {
+        self.inner.lock().status.clone()
+    }
+
     pub fn is_available() -> bool {
         find_cloudflared_binary().is_some()
     }
 
     pub fn start(self: &Arc<Self>) -> Result<(), String> {
+        let bin = find_cloudflared_binary()
+            .ok_or_else(|| "cloudflared.exe not found on system".to_string())?;
         let mut guard = self.inner.lock();
         if guard.enabled {
             return Ok(());
         }
-        let bin = find_cloudflared_binary()
-            .ok_or_else(|| "cloudflared.exe not found on system".to_string())?;
-
-        let mut cmd = Command::new(bin);
-        cmd.args([
-            "tunnel",
-            "--url",
-            &format!("http://127.0.0.1:{}", self.port),
-            "--no-autoupdate",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to launch cloudflared: {e}"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| "Failed to capture cloudflared stderr".to_string())?;
-
         guard.enabled = true;
         guard.base_url = None;
-        guard.child = Some(child);
+        guard.status = "starting".to_string();
 
+        let port = self.port;
         let inner_ref = Arc::clone(&self.inner);
         let task = tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(url) = extract_trycloudflare_url(&line) {
-                    info!("Public 5G Tunnel ready: {url}/receiver");
-                    inner_ref.lock().base_url = Some(url);
+            let _ = tokio::task::spawn_blocking(move || kill_stale_cloudflared(port)).await;
+            let mut backoff_secs: u64 = 8;
+            loop {
+                if !inner_ref.lock().enabled {
+                    break;
                 }
+                let mut cmd = Command::new(&bin);
+                cmd.args([
+                    "tunnel",
+                    "--url",
+                    &format!("http://127.0.0.1:{port}"),
+                    "--no-autoupdate",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+                #[cfg(windows)]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        warn!("Failed to launch cloudflared: {e}");
+                        inner_ref.lock().status = format!("error: {e}");
+                        break;
+                    }
+                };
+                #[cfg(windows)]
+                if let Some(raw) = child.raw_handle() {
+                    job::bind_child(raw);
+                }
+
+                let mut rate_limited = false;
+                let mut got_url = false;
+                if let Some(stderr) = child.stderr.take() {
+                    let mut lines = BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.contains("429") {
+                            rate_limited = true;
+                        }
+                        if let Some(url) = extract_trycloudflare_url(&line) {
+                            info!("Public 5G Tunnel ready: {url}/receiver");
+                            let mut g = inner_ref.lock();
+                            g.base_url = Some(url);
+                            g.status = "ready".to_string();
+                            got_url = true;
+                            backoff_secs = 8;
+                        }
+                    }
+                }
+                let _ = child.wait().await;
+
+                {
+                    let mut g = inner_ref.lock();
+                    g.base_url = None;
+                    if !g.enabled {
+                        g.status = "off".to_string();
+                        break;
+                    }
+                    g.status = if rate_limited {
+                        format!("rate_limited:{backoff_secs}")
+                    } else {
+                        format!("retrying:{backoff_secs}")
+                    };
+                }
+                warn!(
+                    "cloudflared exited ({}), retrying in {backoff_secs}s",
+                    if rate_limited { "Cloudflare 429 rate limit" } else if got_url { "tunnel dropped" } else { "no URL" }
+                );
+                tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(60);
             }
         });
-        guard.reader_task = Some(task);
+        guard.supervisor = Some(task);
         Ok(())
     }
 
@@ -212,11 +324,10 @@ impl PublicTunnel {
         let mut guard = self.inner.lock();
         guard.enabled = false;
         guard.base_url = None;
-        if let Some(task) = guard.reader_task.take() {
+        guard.status = "off".to_string();
+        // Aborting the supervisor drops the Child, and kill_on_drop terminates cloudflared.
+        if let Some(task) = guard.supervisor.take() {
             task.abort();
-        }
-        if let Some(mut child) = guard.child.take() {
-            let _ = child.start_kill();
         }
     }
 }

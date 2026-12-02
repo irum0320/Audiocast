@@ -8,22 +8,38 @@
   let lastQrSignature = "";
   let latestState = null;
 
+  function tunnelStatusText(s) {
+    if (!s.tunnel_available) return "cloudflared 미설치";
+    if (!s.tunnel_enabled) return "외부 터널 꺼짐";
+    const st = s.tunnel_status || "";
+    if (st.startsWith("rate_limited:")) {
+      return `Cloudflare 요청 제한(429) — ${st.split(":")[1]}초 후 자동 재시도 중...`;
+    }
+    if (st.startsWith("retrying:")) return `터널 재연결 중... (${st.split(":")[1]}초 후)`;
+    if (st.startsWith("error")) return `터널 오류: ${st}`;
+    return "외부 5G 터널 주소 생성 중... (3~8초)";
+  }
+
   function updateQrSection(s) {
     if (!s) return;
     let url = s.receiver_url;
     let tag = "같은 Wi-Fi";
+    let qrAvailable = true;
     if (qrMode === "tailscale") {
       tag = "Tailscale 가상망";
       url = s.tailscale_url || "Tailscale 미실행 (Tailscale을 켜주세요)";
+      qrAvailable = !!s.tailscale_url;
     } else if (qrMode === "public") {
       tag = "외부 5G 터널";
-      url = s.public_url || (s.tunnel_enabled ? "외부 5G 터널 주소 생성 중... (2~4초)" : "외부 터널 꺼짐");
+      url = s.public_url || tunnelStatusText(s);
+      qrAvailable = !!s.public_url;
     }
     $("conn-mode-tag").textContent = tag;
     $("receiver-url").value = url;
+    $("qr-img").style.visibility = qrAvailable ? "visible" : "hidden";
 
     const sig = `${qrMode}|${s.lan_ip}|${s.tailscale_ip || ""}|${s.public_base_url || ""}`;
-    if (sig !== lastQrSignature) {
+    if (qrAvailable && sig !== lastQrSignature) {
       lastQrSignature = sig;
       $("qr-img").src = `/api/qr.svg?mode=${qrMode}&t=${Date.now()}`;
     }

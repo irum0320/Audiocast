@@ -217,6 +217,7 @@ impl AppState {
             "public_base_url": pub_base,
             "public_url": self.public_receiver_url(),
             "tunnel_enabled": self.tunnel.is_enabled(),
+            "tunnel_status": self.tunnel.status(),
             "tunnel_available": PublicTunnel::is_available(),
             "sample_rate": TARGET_SAMPLE_RATE,
             "channels": TARGET_CHANNELS,
