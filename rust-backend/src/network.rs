@@ -1,6 +1,6 @@
 use std::net::UdpSocket;
 
-use mdns_sd::{ServiceDaemon, ServiceInfo};
+use mdns_sd::{IfKind, ServiceDaemon, ServiceInfo};
 use qrcode::render::svg;
 use qrcode::{EcLevel, QrCode};
 use tracing::warn;
@@ -39,7 +39,10 @@ pub struct MdnsAdvertiser {
 impl MdnsAdvertiser {
     pub fn start(host_ip: &str, port: u16, udp_port: u16) -> Self {
         let daemon = match ServiceDaemon::new() {
-            Ok(d) => d,
+            Ok(d) => {
+                let _ = d.disable_interface(IfKind::IPv6);
+                d
+            }
             Err(e) => {
                 warn!("mDNS daemon unavailable: {e}");
                 return Self {
