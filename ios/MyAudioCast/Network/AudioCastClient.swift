@@ -1,5 +1,96 @@
 import Combine
 import Foundation
+import Network
+
+private final class UdpAudioReceiver: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.myaudiocast.udp", qos: .userInteractive)
+    private var connection: NWConnection?
+    private var helloTimer: DispatchSourceTimer?
+    private var clientId: String = ""
+    private var onPacket: ((Data) -> Void)?
+    private var onAck: (() -> Void)?
+
+    func start(
+        host: String,
+        port: Int,
+        clientId: String,
+        onPacket: @escaping (Data) -> Void,
+        onAck: @escaping () -> Void
+    ) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.stopInternal()
+            guard let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)), port > 0 else {
+                return
+            }
+            self.clientId = clientId
+            self.onPacket = onPacket
+            self.onAck = onAck
+
+            let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .udp)
+            self.connection = conn
+            conn.stateUpdateHandler = { [weak self, weak conn] state in
+                guard let self = self, let conn = conn, self.connection === conn else { return }
+                if case .ready = state {
+                    self.sendHello(on: conn)
+                    self.startHelloTimer(on: conn)
+                    self.receiveNext(on: conn)
+                }
+            }
+            conn.start(queue: self.queue)
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            self?.stopInternal()
+        }
+    }
+
+    private func stopInternal() {
+        helloTimer?.cancel()
+        helloTimer = nil
+        connection?.cancel()
+        connection = nil
+        onPacket = nil
+        onAck = nil
+    }
+
+    private func sendHello(on conn: NWConnection) {
+        guard !clientId.isEmpty else { return }
+        var payload = Data([0xAD])
+        payload.append(Data(clientId.utf8))
+        conn.send(content: payload, completion: .contentProcessed({ _ in }))
+    }
+
+    private func startHelloTimer(on conn: NWConnection) {
+        helloTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
+        timer.setEventHandler { [weak self, weak conn] in
+            guard let self = self, let conn = conn, self.connection === conn else { return }
+            self.sendHello(on: conn)
+        }
+        timer.resume()
+        helloTimer = timer
+    }
+
+    private func receiveNext(on conn: NWConnection) {
+        conn.receiveMessage { [weak self, weak conn] content, _, _, error in
+            guard let self = self, let conn = conn, self.connection === conn else { return }
+            if let data = content, let first = data.first {
+                if first == 0xAE {
+                    self.onAck?()
+                } else if first == 0xAC {
+                    self.onPacket?(data)
+                }
+            }
+            if error == nil {
+                self.receiveNext(on: conn)
+            }
+        }
+    }
+}
 
 @MainActor
 final class AudioCastClient: ObservableObject {
@@ -18,6 +109,7 @@ final class AudioCastClient: ObservableObject {
     @Published var bitrate: Int = 128_000
     @Published var frameMs: Int = 10
     @Published var latencyMode: LatencyMode = .auto
+    @Published var transport: AudioTransport = .udp
     @Published var mixWithOthers = false
 
     @Published var localVolume: Float = 1.0 {
@@ -31,10 +123,12 @@ final class AudioCastClient: ObservableObject {
     @Published var bufferedMs: Int = 0
     @Published var outputLatencyMs: Int = 0
     @Published var isBluetoothOutput: Bool = false
+    @Published var udpActive: Bool = false
     @Published var packetCount: Int = 0
     @Published var fecCount: Int = 0
 
     private nonisolated let player = AudioPlayerEngine()
+    private nonisolated let udpReceiver = UdpAudioReceiver()
     private let nowPlayingMgr = NowPlayingManager()
 
     private var urlSession: URLSession?
@@ -43,12 +137,18 @@ final class AudioCastClient: ObservableObject {
     private var statsTimer: Timer?
     private var pingStartTimes: [String: Date] = [:]
 
+    private var clientId: String = ""
+    private var udpPort: Int = 8765
     private var pendingAutoListen = false
 
     init() {
         self.host = UserDefaults.standard.string(forKey: "last_host") ?? ""
         let savedPort = UserDefaults.standard.integer(forKey: "last_port")
         self.port = savedPort > 0 ? savedPort : 8765
+        if let savedTransport = UserDefaults.standard.string(forKey: "audio_transport"),
+           let parsed = AudioTransport(rawValue: savedTransport) {
+            self.transport = parsed
+        }
 
         nowPlayingMgr.configure { [weak self] action in
             Task { @MainActor in
@@ -92,6 +192,9 @@ final class AudioCastClient: ObservableObject {
         pingTimer = nil
         statsTimer?.invalidate()
         statsTimer = nil
+        udpReceiver.stop()
+        udpActive = false
+        clientId = ""
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
         urlSession?.invalidateAndCancel()
@@ -116,6 +219,7 @@ final class AudioCastClient: ObservableObject {
         packetCount = 0
         fecCount = 0
         bufferedMs = 0
+        udpActive = false
         player.start(
             frameMs: frameMs,
             latencyMode: latencyMode,
@@ -123,7 +227,8 @@ final class AudioCastClient: ObservableObject {
             volume: localVolume
         )
         isListening = true
-        sendJSON(["type": "listen", "enabled": true])
+        startUdpIfNeeded()
+        sendJSON(["type": "listen", "enabled": true, "transport": transport.rawValue])
         nowPlayingMgr.update(nowPlaying: nowPlaying, isListening: true)
         startStatsTimer()
     }
@@ -132,11 +237,44 @@ final class AudioCastClient: ObservableObject {
         isListening = false
         statsTimer?.invalidate()
         statsTimer = nil
+        udpReceiver.stop()
+        udpActive = false
         sendJSON(["type": "listen", "enabled": false])
         player.stop()
         bufferedMs = 0
         outputLatencyMs = 0
         nowPlayingMgr.clear()
+    }
+
+    func setTransport(_ newTransport: AudioTransport) {
+        transport = newTransport
+        UserDefaults.standard.set(newTransport.rawValue, forKey: "audio_transport")
+        guard isListening else { return }
+        if newTransport == .udp {
+            udpActive = false
+            startUdpIfNeeded()
+        } else {
+            udpReceiver.stop()
+            udpActive = false
+        }
+        sendJSON(["type": "listen", "enabled": true, "transport": newTransport.rawValue])
+    }
+
+    private func startUdpIfNeeded() {
+        guard transport == .udp, !clientId.isEmpty, udpPort > 0 else { return }
+        udpReceiver.start(
+            host: host,
+            port: udpPort,
+            clientId: clientId,
+            onPacket: { [weak self] data in
+                self?.player.enqueueRawData(data)
+            },
+            onAck: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.udpActive = true
+                }
+            }
+        )
     }
 
     func setCodec(_ newCodec: AudioCodec) {
@@ -254,6 +392,14 @@ final class AudioCastClient: ObservableObject {
         case "welcome":
             isConnected = true
             statusText = "\(host):\(port) 연결됨"
+            if let cid = json["client_id"] as? String {
+                clientId = cid
+            }
+            if let uport = json["udp_port"] as? Int, uport > 0 {
+                udpPort = uport
+            } else {
+                udpPort = port
+            }
             if let c = json["codec"] as? String, let parsed = AudioCodec(rawValue: c) {
                 codec = parsed
             }

@@ -7,3 +7,4 @@ dist/
 *.ipa
 ios/*.xcodeproj/
 .DS_Store
+rust-backend/target/

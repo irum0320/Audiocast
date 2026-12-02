@@ -1,4 +1,9 @@
 @echo off
 cd /d "%~dp0"
-"%~dp0.venv\Scripts\python.exe" "%~dp0run.py" %*
+if exist "%~dp0rust-backend\target\release\myaudiocast.exe" (
+    "%~dp0rust-backend\target\release\myaudiocast.exe" %*
+) else (
+    echo [Error] myaudiocast.exe not found at rust-backend\target\release\myaudiocast.exe
+    echo Run: cd rust-backend ^&^& cargo build --release
+)
 pause

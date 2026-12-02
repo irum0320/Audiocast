@@ -57,7 +57,7 @@ struct ContentView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Text(client.codec == .pcm ? "LOSSLESS PCM" : "OPUS \(client.bitrate / 1000)k")
+            Text("\(client.transport == .udp ? "UDP" : "TCP") · \(client.codec == .pcm ? "PCM" : "OPUS \(client.bitrate / 1000)k")")
                 .font(.caption2.bold().monospaced())
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -330,6 +330,40 @@ struct ContentView: View {
                         .background(client.latencyMode == mode ? cyan.opacity(0.22) : Color.black.opacity(0.3))
                         .foregroundColor(client.latencyMode == mode ? cyan : .white)
                         .cornerRadius(10)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("전송 프로토콜")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.gray)
+                    Spacer()
+                    if client.isListening {
+                        Text(client.transport == .udp ? (client.udpActive ? "UDP 연결 활성" : "UDP 핸드셰이크 중...") : "TCP WebSocket 활성")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(client.transport == .udp && client.udpActive ? emerald : cyan)
+                    }
+                }
+                HStack(spacing: 8) {
+                    ForEach(AudioTransport.allCases) { mode in
+                        Button {
+                            client.setTransport(mode)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(mode.title)
+                                    .font(.caption.bold())
+                                Text(mode.subtitle)
+                                    .font(.caption2)
+                                    .foregroundColor(.gray)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(client.transport == mode ? cyan.opacity(0.22) : Color.black.opacity(0.3))
+                            .foregroundColor(client.transport == mode ? cyan : .white)
+                            .cornerRadius(10)
+                        }
                     }
                 }
             }

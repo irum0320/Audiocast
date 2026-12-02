@@ -70,6 +70,27 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum AudioTransport: String, CaseIterable, Identifiable, Sendable {
+    case udp
+    case tcp
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .udp: return "UDP (초저지연)"
+        case .tcp: return "TCP (안정/외부)"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .udp: return "재전송 없음 · LAN 최적"
+        case .tcp: return "방화벽·외부망 호환"
+        }
+    }
+}
+
 struct NowPlayingInfo: Codable, Equatable, Sendable {
     let title: String
     let artist: String
