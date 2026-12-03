@@ -82,11 +82,16 @@ pub fn generate_qr_svg(url: &str) -> String {
 }
 
 fn find_cloudflared_binary() -> Option<PathBuf> {
-    let mut candidates = vec![
-        PathBuf::from(r"C:\Program Files (x86)\cloudflared\cloudflared.exe"),
-        PathBuf::from(r"C:\Program Files\cloudflared\cloudflared.exe"),
-    ];
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("cloudflared.exe"));
+        }
+    }
+    candidates.push(PathBuf::from(r"C:\Program Files (x86)\cloudflared\cloudflared.exe"));
+    candidates.push(PathBuf::from(r"C:\Program Files\cloudflared\cloudflared.exe"));
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(&local).join(r"MyAudioCast\cloudflared.exe"));
         candidates.push(PathBuf::from(&local).join(r"Microsoft\WinGet\Links\cloudflared.exe"));
     }
     for c in candidates {

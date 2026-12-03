@@ -1,0 +1,124 @@
+name: Release PC EXE & iOS IPA
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-backend
+
+      - name: Build standalone MyAudioCast.exe (static CRT)
+        working-directory: rust-backend
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Stage Windows executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item rust-backend/target/x86_64-pc-windows-msvc/release/myaudiocast.exe dist/MyAudioCast.exe
+
+      - name: Upload Windows binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/MyAudioCast.exe
+
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned Release app
+        run: |
+          xcodebuild \
+            -project ios/MyAudioCast.xcodeproj \
+            -scheme MyAudioCast \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/MyAudioCast.app dist/Payload/
+          cd dist && zip -r ../MyAudioCast-unsigned.ipa Payload
+
+      - name: Upload iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: MyAudioCast-unsigned.ipa
+
+  publish-release:
+    needs: [build-windows, build-ios]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: MyAudioCast ${{ steps.tag.outputs.name }}
+          make_latest: true
+          body: |
+            ### 다운로드
+            - **Windows PC (단일 트레이 실행파일)**: `MyAudioCast.exe` — 별도 설치·VC++ 런타임 불필요, 실행 시 시스템 트레이에 상주하며 대시보드가 열립니다.
+            - **iPhone 앱 (미서명 IPA)**: `MyAudioCast-unsigned.ipa` — AltStore / SideStore / Sideloadly / TrollStore 등으로 설치하세요.
+
+            ### 주요 기능
+            - **단일 실행파일 (`MyAudioCast.exe`)**: 콘솔창 없음, Windows 시작 시 자동 실행 토글, 실시간 전송 비트레이트 표시
+            - **초저지연 오디오**: Opus (FEC) · PCM 16-bit · Hi-Res 24-bit (USB DAC 최대 192kHz)
+            - **다중 경로 자동 전환**: 집 Wi-Fi · Tailscale · 외부 5G 터널(Cloudflare `cloudflared` 설치 시 자동 활성화)
+          files: |
+            artifacts/MyAudioCast.exe
+            artifacts/MyAudioCast-unsigned.ipa

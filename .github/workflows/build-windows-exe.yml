@@ -1,0 +1,48 @@
+name: Build Windows Standalone EXE
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'rust-backend/**'
+      - 'frontend/**'
+      - '.github/workflows/build-windows-exe.yml'
+  workflow_dispatch:
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-backend
+
+      - name: Run unit tests
+        working-directory: rust-backend
+        run: cargo test
+
+      - name: Build standalone MyAudioCast.exe (static CRT)
+        working-directory: rust-backend
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Package MyAudioCast.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item rust-backend/target/x86_64-pc-windows-msvc/release/myaudiocast.exe dist/MyAudioCast.exe
+
+      - name: Upload MyAudioCast.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyAudioCast-Windows-x64
+          path: dist/MyAudioCast.exe
+          retention-days: 30
