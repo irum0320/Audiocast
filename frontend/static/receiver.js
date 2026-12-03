@@ -53,7 +53,14 @@
   function initStage() {
     const canvas = $("goblin-stage");
     if (canvas && window.GoblinPixelStage) {
-      stage = new window.GoblinPixelStage(canvas, { width: 384, height: 184 });
+      stage = new window.GoblinPixelStage(canvas, { width: 384, height: 196 });
+    }
+    const headLeft = document.querySelector(".head-left");
+    if (headLeft) {
+      headLeft.addEventListener("click", () => {
+        if (stage) stage.celebrate();
+        else if (window.PixelFX) window.PixelFX.triggerEdgeCascade("connect");
+      });
     }
   }
 
@@ -423,6 +430,7 @@
     $("listen-btn").classList.add("playing");
     $("listen-icon").innerHTML = SVG_STOP;
     $("listen-label").textContent = "수신 중 · 탭하여 정지";
+    document.querySelector(".stage-card")?.classList.add("live");
     updateMediaSession(currentNowPlaying, true);
     if (stage) {
       stage.setState({ connected: wsConnected, playing: true, level: 0.35 });
@@ -445,6 +453,7 @@
       } catch {}
     }
     $("listen-btn").classList.remove("playing");
+    document.querySelector(".stage-card")?.classList.remove("live");
     $("listen-icon").innerHTML = SVG_PLAY;
     $("listen-label").textContent = "PC 오디오 듣기";
     $("stat-buf").textContent = "-";

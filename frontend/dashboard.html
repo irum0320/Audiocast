@@ -36,15 +36,18 @@
       </div>
     </header>
 
-    <!-- Live 16-bit Goblin-World Pixel Diorama Banner -->
-    <section class="stage-frame pixel-box" aria-label="도깨비 세계 도트 스테이지">
-      <canvas id="goblin-stage" class="pixel-canvas"></canvas>
-      <div class="stage-hud-top">
-        <span id="stage-format-tag" class="hud-chip mint">48 kHz · 16-bit · OPUS</span>
-        <span id="stage-source-tag" class="hud-chip gold">PC 전체</span>
+    <!-- Live 16-bit Goblin-World Pixel Diorama Banner (Zero Cropping!) -->
+    <section id="stage-frame" class="stage-frame pixel-box" aria-label="도깨비 세계 도트 스테이지">
+      <div class="stage-viewport">
+        <canvas id="goblin-stage" class="pixel-canvas"></canvas>
+        <div class="stage-hud-top">
+          <span id="stage-format-tag" class="hud-chip mint">48 kHz · 16-bit · OPUS</span>
+          <span id="stage-source-tag" class="hud-chip gold">PC 전체</span>
+        </div>
       </div>
-      <div class="stage-hud-bottom">
+      <div class="stage-footer-bar">
         <span id="stage-now-playing" class="hud-track">대기 중 · 캐릭터를 눌러보세요</span>
+        <button id="fx-test-btn" class="mini-fx-btn" title="연결 도트 이펙트 미리보기">FX</button>
       </div>
     </section>
 

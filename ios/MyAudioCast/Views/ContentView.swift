@@ -146,8 +146,9 @@ struct ContentView: View {
                 .padding(.horizontal, 11)
                 .frame(height: 36)
                 .pixelBox(background: PixelPalette.panel, border: client.isConnected ? PixelPalette.mint : PixelPalette.border)
+                .pixelShimmer(active: isForeground && client.isConnected)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PixelBounceButtonStyle())
 
             Spacer(minLength: 6)
 
@@ -161,7 +162,7 @@ struct ContentView: View {
                     .frame(width: 36, height: 36)
                     .pixelBox(background: PixelPalette.panel, border: PixelPalette.border)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PixelBounceButtonStyle())
             .accessibilityLabel("QR 스캔")
 
             Button {
@@ -174,7 +175,7 @@ struct ContentView: View {
                     .frame(width: 36, height: 36)
                     .pixelBox(background: PixelPalette.panel, border: PixelPalette.border)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PixelBounceButtonStyle())
             .accessibilityLabel("오디오 설정")
         }
     }
@@ -209,9 +210,10 @@ struct ContentView: View {
                 isForeground: isForeground,
                 formatBadge: stageFormatBadge,
                 sourceBadge: stageSourceBadge,
-                celebrationTick: pixelFX.stageCelebrationTick
+                celebrationTick: pixelFX.stageCelebrationTick,
+                onPreviewFX: { pixelFX.celebrateConnection() }
             )
-            .frame(minHeight: 220, maxHeight: .infinity)
+            .frame(minHeight: 235, maxHeight: .infinity)
 
             if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
                 spatialAudioNotice
@@ -261,8 +263,9 @@ struct ContentView: View {
                             background: client.isListening ? PixelPalette.coralBg : PixelPalette.mintBg,
                             border: client.isListening ? PixelPalette.coral : PixelPalette.mint
                         )
+                        .pixelShimmer(active: isForeground)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PixelBounceButtonStyle())
                 }
 
                 // Single Clean PC Volume Bar (Phone App Volume is in Settings!)
@@ -280,7 +283,7 @@ struct ContentView: View {
                                 border: client.pcMuted ? PixelPalette.coral : PixelPalette.border
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PixelBounceButtonStyle())
                     .accessibilityLabel("PC 음소거")
 
                     Slider(
@@ -343,9 +346,10 @@ struct ContentView: View {
                     isForeground: isForeground,
                     formatBadge: "STANDBY",
                     sourceBadge: "PC 대기 중",
-                    celebrationTick: pixelFX.stageCelebrationTick
+                    celebrationTick: pixelFX.stageCelebrationTick,
+                    onPreviewFX: { pixelFX.celebrateConnection() }
                 )
-                .frame(height: 218)
+                .frame(height: 232)
 
                 // Quick QR CTA
                 Button {
@@ -362,8 +366,9 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
                     .pixelBox(background: PixelPalette.mintBg, border: PixelPalette.mint)
+                    .pixelShimmer(active: isForeground)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PixelBounceButtonStyle())
 
                 // Saved Routes + Bonjour + Manual Input
                 connectionControlsCard(closeSheetOnConnect: false)
@@ -498,8 +503,9 @@ struct ContentView: View {
                         .padding(.horizontal, 14)
                         .frame(height: 40)
                         .pixelBox(background: PixelPalette.goldBg, border: PixelPalette.gold)
+                        .pixelShimmer(active: isForeground)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PixelBounceButtonStyle())
             }
         }
         .padding(14)
@@ -560,8 +566,9 @@ struct ContentView: View {
                     background: prominent ? PixelPalette.goldBg : PixelPalette.panelAlt,
                     border: prominent ? PixelPalette.gold : PixelPalette.border
                 )
+                .pixelShimmer(active: isForeground && prominent)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PixelBounceButtonStyle())
     }
 
     private var pixelLatencyBar: some View {
@@ -584,8 +591,9 @@ struct ContentView: View {
                                 Rectangle()
                                     .strokeBorder(isSelected ? PixelPalette.gold : PixelPalette.border, lineWidth: 1.5)
                             )
+                            .pixelShimmer(active: isForeground && isSelected)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PixelBounceButtonStyle())
                 }
             }
 
@@ -629,8 +637,9 @@ struct ContentView: View {
                     background: isSelected ? PixelPalette.mintBg : PixelPalette.panelAlt,
                     border: isSelected ? PixelPalette.mint : PixelPalette.border
                 )
+                .pixelShimmer(active: isForeground && isSelected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PixelBounceButtonStyle())
     }
 
     // MARK: - Computed Labels

@@ -18,7 +18,21 @@
   function initStage() {
     const canvas = $("goblin-stage");
     if (canvas && window.GoblinPixelStage) {
-      stage = new window.GoblinPixelStage(canvas, { width: 384, height: 158 });
+      stage = new window.GoblinPixelStage(canvas, { width: 420, height: 196 });
+    }
+    const brandEl = document.querySelector(".brand");
+    if (brandEl) {
+      brandEl.addEventListener("click", () => {
+        if (stage) stage.celebrate();
+        else if (window.PixelFX) window.PixelFX.triggerEdgeCascade("connect");
+      });
+    }
+    const fxBtn = $("fx-test-btn");
+    if (fxBtn) {
+      fxBtn.addEventListener("click", () => {
+        if (stage) stage.celebrate();
+        else if (window.PixelFX) window.PixelFX.triggerEdgeCascade("connect");
+      });
     }
   }
 
@@ -153,7 +167,11 @@
     const clientCount = s.clients.length;
     $("client-badge").textContent = `수신기 ${clientCount}대`;
 
-    // Celebrate when a new receiver connects or streaming resumes!
+    // Celebrate with full-screen edge prism cascade when a receiver connects or streaming resumes!
+    const stageFrame = $("stage-frame");
+    if (stageFrame) {
+      stageFrame.classList.toggle("live", Boolean(s.streaming && clientCount > 0));
+    }
     if (stage) {
       const avgLvl = Math.max(s.levels?.[0] || 0, s.levels?.[1] || 0);
       const activePlay = Boolean(s.streaming && (avgLvl > 0.02 || s.now_playing?.playing || clientCount > 0));
