@@ -58,7 +58,7 @@ struct SettingsSheetView: View {
                     Text("네트워크 전송")
                 } footer: {
                     Text(client.isUsingTunnel
-                         ? "외부 5G 터널 연결 시에는 WebSocket(WSS)으로 자동 전송됩니다."
+                         ? "외부망 터널 연결 시에는 WebSocket(WSS)으로 자동 전송됩니다."
                          : client.transport.subtitle)
                 }
 
@@ -95,7 +95,7 @@ struct SettingsSheetView: View {
                 Section("저장된 PC 경로") {
                     endpointRow(title: "Wi-Fi", value: client.savedLanEndpoint)
                     endpointRow(title: "Tailscale", value: client.savedTailscaleEndpoint)
-                    endpointRow(title: "외부 5G 터널", value: client.savedPublicUrl)
+                    endpointRow(title: "외부망 터널", value: client.savedPublicUrl)
                 }
 
                 if client.isListening {
@@ -131,7 +131,7 @@ struct SettingsSheetView: View {
             return "Opus는 적은 데이터로 저지연·패킷 손실 복구(FEC)를 지원합니다."
         case .pcm:
             return client.isExternalNetwork
-                ? "외부 5G·Tailscale 환경에서는 무손실 PCM(1.5Mbps) 대신 Opus 128~192kbps를 권장합니다."
+                ? "외부망·Tailscale 환경에서는 무손실 PCM(1.5Mbps) 대신 Opus 128~192kbps를 권장합니다."
                 : "48kHz / 16-bit 스테레오 원음을 압축 없이 그대로 전송합니다."
         case .pcm24:
             return client.isExternalNetwork

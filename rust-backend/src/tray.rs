@@ -328,7 +328,7 @@ mod win {
             .public_receiver_url()
             .or_else(|| ctx.state.tailscale_url());
         let copy_label = if ctx.state.public_receiver_url().is_some() {
-            "외부 5G 주소 복사"
+            "외부망 주소 복사"
         } else if ctx.state.tailscale_url().is_some() {
             "Tailscale 주소 복사"
         } else {

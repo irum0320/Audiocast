@@ -17,7 +17,7 @@
     }
     if (st.startsWith("retrying:")) return `터널 재연결 중... (${st.split(":")[1]}초 후)`;
     if (st.startsWith("error")) return `터널 오류: ${st}`;
-    return "외부 5G 터널 주소 생성 중... (3~8초)";
+    return "외부망 터널 주소 생성 중... (3~8초)";
   }
 
   function updateQrSection(s) {
@@ -30,7 +30,7 @@
       url = s.tailscale_url || "Tailscale 미실행 (Tailscale을 켜주세요)";
       qrAvailable = !!s.tailscale_url;
     } else if (qrMode === "public") {
-      tag = "외부 5G 터널";
+      tag = "외부망 터널";
       url = s.public_url || tunnelStatusText(s);
       qrAvailable = !!s.public_url;
     }

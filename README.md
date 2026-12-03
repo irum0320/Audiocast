@@ -12,12 +12,12 @@ Windows PC 오디오를 **가상 드라이버 없이** iPhone(및 웹 브라우�
 ## 주요 기능
 
 - **음질 & 코덱**: `Opus` (저지연 + 패킷 손실 복구 FEC) · `PCM 16-bit` (48kHz 무손실) · `Hi-Res 24-bit` (USB DAC용 최대 192kHz 원본 샘플레이트)
-- **다중 경로 자동 연결**: 집 Wi-Fi · Tailscale · 외부 5G 터널 (`cloudflared` 설치 시 포트포워딩 없이 자동 생성)
-- **iPhone 편의 기능**: 백그라운드 재생, 잠금화면·에어팟 PC 미디어 제어, PC/폰 볼륨 제어, Wi-Fi↔5G 자동 재연결, 실시간 전송 비트레이트 표기
+- **다중 경로 자동 연결**: 집 Wi-Fi · Tailscale · 외부망 터널 (`cloudflared` 설치 시 포트포워딩 없이 자동 생성)
+- **iPhone 편의 기능**: 백그라운드 재생, 잠금화면·에어팟 PC 미디어 제어, PC/폰 볼륨 제어, Wi-Fi↔외부망 자동 재연결, 실시간 전송 비트레이트 표기
 
-## 외부 5G 터널 사용 시 (선택)
+## 외부망 터널 사용 시 (선택)
 
-다른 PC에서 Tailscale 없이 순수 5G 외부망 터널을 쓰려면 Cloudflare `cloudflared`만 한 번 설치하거나 `MyAudioCast.exe`와 같은 폴더에 `cloudflared.exe`를 두면 됩니다.
+다른 PC에서 Tailscale 없이 외부망 터널(LTE/5G·카페/회사 Wi-Fi 등)을 쓰려면 Cloudflare `cloudflared`만 한 번 설치하거나 `MyAudioCast.exe`와 같은 폴더에 `cloudflared.exe`를 두면 됩니다.
 
 ```powershell
 winget install Cloudflare.cloudflared

@@ -43,7 +43,7 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .game: return "반응속도 최우선 (5ms 프레임 · 같은 Wi-Fi 권장)"
         case .auto: return "영상·일상 균형 (10ms 프레임 · 기본 추천)"
-        case .music: return "끊김 방지 최우선 (20ms 프레임 · 외부망·5G 권장)"
+        case .music: return "끊김 방지 최우선 (20ms 프레임 · 외부망 권장)"
         }
     }
 
@@ -148,7 +148,7 @@ enum ConnectionRoute: String, Sendable {
         switch self {
         case .lan: return "Wi-Fi"
         case .tailscale: return "Tailscale"
-        case .tunnel: return "외부 5G"
+        case .tunnel: return "외부망"
         case .direct: return "직접 연결"
         }
     }

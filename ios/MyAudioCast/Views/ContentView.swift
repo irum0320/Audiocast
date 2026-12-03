@@ -461,7 +461,7 @@ struct ContentView: View {
                         }
                         if !client.savedPublicUrl.isEmpty {
                             quickRouteButton(
-                                title: "외부 5G",
+                                title: "외부망",
                                 symbol: "globe",
                                 target: client.savedPublicUrl,
                                 isSelected: client.isConnected && client.activeRoute == .tunnel
@@ -471,7 +471,7 @@ struct ContentView: View {
                 }
 
                 HStack(spacing: 8) {
-                    TextField("IP 또는 5G 터널 주소", text: $client.host)
+                    TextField("IP 또는 외부망 터널 주소", text: $client.host)
                         .keyboardType(.URL)
                         .submitLabel(.go)
                         .onSubmit {

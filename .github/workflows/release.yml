@@ -118,7 +118,7 @@ jobs:
             ### 주요 기능
             - **단일 실행파일 (`MyAudioCast.exe`)**: 콘솔창 없음, Windows 시작 시 자동 실행 토글, 실시간 전송 비트레이트 표시
             - **초저지연 오디오**: Opus (FEC) · PCM 16-bit · Hi-Res 24-bit (USB DAC 최대 192kHz)
-            - **다중 경로 자동 전환**: 집 Wi-Fi · Tailscale · 외부 5G 터널(Cloudflare `cloudflared` 설치 시 자동 활성화)
+            - **다중 경로 자동 전환**: 집 Wi-Fi · Tailscale · 외부망 터널(Cloudflare `cloudflared` 설치 시 자동 활성화)
           files: |
             artifacts/MyAudioCast.exe
             artifacts/MyAudioCast-unsigned.ipa
