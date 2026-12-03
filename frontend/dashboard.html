@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AudioCast — Pixel Audio Console</title>
-  <link rel="stylesheet" href="/static/dashboard.css?v=18" />
+  <link rel="stylesheet" href="/static/dashboard.css?v=22" />
 </head>
 <body>
   <div class="shell">
@@ -116,12 +116,13 @@
                   <rect x="10" y="3" width="2" height="10"/>
                 </svg>
               </button>
-              <button class="icon-btn primary" data-media="play_pause" title="재생/일시정지" aria-label="재생/일시정지">
+              <button id="media-play-btn" class="icon-btn primary" data-media="play_pause" title="재생" aria-label="재생">
                 <svg width="14" height="14" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor">
-                  <rect x="5" y="3" width="2" height="10"/>
-                  <rect x="7" y="4" width="2" height="8"/>
-                  <rect x="9" y="6" width="2" height="4"/>
-                  <rect x="11" y="7" width="1" height="2"/>
+                  <rect x="4" y="2" width="2" height="12"/>
+                  <rect x="6" y="3" width="2" height="10"/>
+                  <rect x="8" y="5" width="2" height="6"/>
+                  <rect x="10" y="6" width="2" height="4"/>
+                  <rect x="12" y="7" width="1" height="2"/>
                 </svg>
               </button>
               <button class="icon-btn" data-media="next" title="다음 곡" aria-label="다음 곡">
@@ -273,7 +274,7 @@
     </main>
   </div>
 
-  <script src="/static/pixel-stage.js?v=21"></script>
-  <script src="/static/dashboard.js?v=18"></script>
+  <script src="/static/pixel-stage.js?v=22"></script>
+  <script src="/static/dashboard.js?v=22"></script>
 </body>
 </html>

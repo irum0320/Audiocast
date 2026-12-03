@@ -54,6 +54,8 @@
 
   const SVG_VOL_ON = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="11" y="5" width="2" height="6"/><rect x="13" y="3" width="1" height="10"/></svg>`;
   const SVG_VOL_OFF = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="10" y="5" width="2" height="2"/><rect x="12" y="7" width="2" height="2"/><rect x="14" y="5" width="1" height="2"/><rect x="10" y="9" width="2" height="2"/><rect x="14" y="9" width="1" height="2"/></svg>`;
+  const SVG_MEDIA_PLAY = `<svg width="14" height="14" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="4" y="2" width="2" height="12"/><rect x="6" y="3" width="2" height="10"/><rect x="8" y="5" width="2" height="6"/><rect x="10" y="6" width="2" height="4"/><rect x="12" y="7" width="1" height="2"/></svg>`;
+  const SVG_MEDIA_PAUSE = `<svg width="14" height="14" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="3" y="2" width="4" height="12"/><rect x="9" y="2" width="4" height="12"/></svg>`;
 
   function initStage() {
     const canvas = $("goblin-stage");
@@ -289,7 +291,15 @@
       $("vol-label").textContent = `${pct}%`;
     }
 
-    // Now playing
+    // Now playing & distinct Play ▶ vs Pause ⏸ icon
+    const mediaPlayBtn = $("media-play-btn");
+    const isMediaPlaying = Boolean(s.now_playing && s.now_playing.playing);
+    if (mediaPlayBtn) {
+      mediaPlayBtn.innerHTML = isMediaPlaying ? SVG_MEDIA_PAUSE : SVG_MEDIA_PLAY;
+      mediaPlayBtn.classList.toggle("playing", isMediaPlaying);
+      mediaPlayBtn.title = isMediaPlaying ? "일시정지" : "재생";
+      mediaPlayBtn.setAttribute("aria-label", isMediaPlaying ? "일시정지" : "재생");
+    }
     if (s.now_playing) {
       const title = s.now_playing.title || "제목 없음";
       const artist = s.now_playing.artist || "";

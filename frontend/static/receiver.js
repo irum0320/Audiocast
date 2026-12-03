@@ -14,6 +14,7 @@
   };
 
   const SVG_PLAY = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="4" y="2" width="2" height="12"/><rect x="6" y="3" width="2" height="10"/><rect x="8" y="5" width="2" height="6"/><rect x="10" y="6" width="2" height="4"/><rect x="12" y="7" width="1" height="2"/></svg>`;
+  const SVG_PAUSE = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="3" y="2" width="4" height="12"/><rect x="9" y="2" width="4" height="12"/></svg>`;
   const SVG_STOP = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="3" y="3" width="10" height="10"/></svg>`;
   const SVG_VOL_ON = `<svg width="15" height="15" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="11" y="5" width="2" height="6"/><rect x="13" y="3" width="1" height="10"/></svg>`;
   const SVG_VOL_OFF = `<svg width="15" height="15" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="10" y="5" width="2" height="2"/><rect x="12" y="7" width="2" height="2"/><rect x="14" y="5" width="1" height="2"/><rect x="10" y="9" width="2" height="2"/><rect x="14" y="9" width="1" height="2"/></svg>`;
@@ -323,6 +324,13 @@
 
   function updateNowPlaying(np) {
     currentNowPlaying = np || null;
+    const isMediaPlaying = Boolean(np && np.playing);
+    const playBtn = $("media-play-btn");
+    if (playBtn) {
+      playBtn.innerHTML = isMediaPlaying ? SVG_PAUSE : SVG_PLAY;
+      playBtn.classList.toggle("is-playing", isMediaPlaying);
+      playBtn.setAttribute("aria-label", isMediaPlaying ? "일시정지" : "재생");
+    }
     if (np) {
       $("np-title").textContent = np.title || "제목 없음";
       $("np-artist").textContent = `${np.artist || ""}${np.playing ? " · 재생 중" : " · 일시정지"}`;

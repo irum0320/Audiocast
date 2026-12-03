@@ -344,7 +344,7 @@ impl AppState {
                     .and_then(|v| v.as_str())
                     .unwrap_or("play_pause");
                 self.media.send_media_action(action).await;
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                tokio::time::sleep(Duration::from_millis(220)).await;
                 let np = self.media.get_now_playing().await;
                 *self.now_playing_cache.lock() = np.clone();
                 self.broadcast_control(&json!({
@@ -923,6 +923,14 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
                         if let Some(t) = transport_opt {
                             client.transport = t;
                         }
+                    }
+                    // Auto-resume PC streaming if receiver starts listening while PC stream was paused
+                    if enabled && !state.audio.streaming() {
+                        state.audio.set_streaming(true);
+                        state.broadcast_control(&json!({
+                            "type": "streaming_updated",
+                            "streaming": true,
+                        }));
                     }
                     state.refresh_active_clients();
                 } else if msg_type == "request_apps" {

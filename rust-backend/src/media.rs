@@ -123,13 +123,46 @@ impl MediaController {
     }
 
     #[cfg_attr(test, allow(dead_code))]
+    fn pick_best_session(
+        mgr: &GlobalSystemMediaTransportControlsSessionManager,
+    ) -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
+        let mut fallback_titled = None;
+        if let Ok(sessions) = mgr.GetSessions() {
+            let count = sessions.Size().unwrap_or(0);
+            for i in 0..count {
+                if let Ok(s) = sessions.GetAt(i) {
+                    let is_playing = s
+                        .GetPlaybackInfo()
+                        .ok()
+                        .and_then(|p| p.PlaybackStatus().ok())
+                        == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                    let has_title = s
+                        .TryGetMediaPropertiesAsync()
+                        .ok()
+                        .and_then(|op| op.get().ok())
+                        .and_then(|props| props.Title().ok())
+                        .map(|t| !t.to_string_lossy().trim().is_empty())
+                        .unwrap_or(false);
+                    if is_playing && has_title {
+                        return Some(s);
+                    }
+                    if fallback_titled.is_none() && has_title {
+                        fallback_titled = Some(s);
+                    }
+                }
+            }
+        }
+        mgr.GetCurrentSession().ok().or(fallback_titled)
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
     fn get_now_playing_sync() -> Option<NowPlayingInfo> {
         let _com = ComGuard::init_mta();
         let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
             .ok()?
             .get()
             .ok()?;
-        let session = mgr.GetCurrentSession().ok()?;
+        let session = Self::pick_best_session(&mgr)?;
         let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
         let pb_info = session.GetPlaybackInfo().ok()?;
         let status = pb_info.PlaybackStatus().ok()?;
@@ -153,7 +186,7 @@ impl MediaController {
     pub async fn send_media_action(&self, action: &str) -> bool {
         let action_owned = action.trim().to_ascii_lowercase();
         let winrt_ok = tokio::time::timeout(
-            Duration::from_millis(600),
+            Duration::from_millis(900),
             tokio::task::spawn_blocking({
                 let act = action_owned.clone();
                 move || Self::try_winrt_media_action(&act)
@@ -179,7 +212,7 @@ impl MediaController {
         unsafe {
             keybd_event(vk, 0, Default::default(), 0);
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(15)).await;
         unsafe {
             keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
         }
@@ -194,18 +227,80 @@ impl MediaController {
         let Ok(mgr) = op.get() else {
             return false;
         };
-        let Ok(session) = mgr.GetCurrentSession() else {
+        let Some(session) = Self::pick_best_session(&mgr) else {
             return false;
         };
-        let op = match action {
-            "play_pause" => session.TryTogglePlayPauseAsync(),
-            "play" => session.TryPlayAsync(),
-            "pause" => session.TryPauseAsync(),
-            "next" => session.TrySkipNextAsync(),
-            "prev" => session.TrySkipPreviousAsync(),
-            "stop" => session.TryStopAsync(),
+
+        let status_before = session
+            .GetPlaybackInfo()
+            .ok()
+            .and_then(|p| p.PlaybackStatus().ok());
+        let was_playing = status_before
+            == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+
+        let sent = match action {
+            "play_pause" => {
+                // Explicit TryPause/TryPlay works far more reliably on Chrome/Spotify than TryTogglePlayPauseAsync!
+                let explicit = if was_playing {
+                    session.TryPauseAsync()
+                } else {
+                    session.TryPlayAsync()
+                };
+                let ok1 = explicit.and_then(|o| o.get()).unwrap_or(false);
+                if ok1 {
+                    true
+                } else {
+                    session
+                        .TryTogglePlayPauseAsync()
+                        .and_then(|o| o.get())
+                        .unwrap_or(false)
+                }
+            }
+            "play" => session
+                .TryPlayAsync()
+                .and_then(|o| o.get())
+                .unwrap_or(false),
+            "pause" => session
+                .TryPauseAsync()
+                .and_then(|o| o.get())
+                .unwrap_or(false),
+            "next" => session
+                .TrySkipNextAsync()
+                .and_then(|o| o.get())
+                .unwrap_or(false),
+            "prev" => session
+                .TrySkipPreviousAsync()
+                .and_then(|o| o.get())
+                .unwrap_or(false),
+            "stop" => session
+                .TryStopAsync()
+                .and_then(|o| o.get())
+                .unwrap_or(false),
             _ => return false,
         };
-        op.and_then(|o| o.get()).unwrap_or(false)
+
+        if !sent {
+            return false;
+        }
+
+        // Verify play/pause state actually flipped; if Chrome/Electron swallowed WinRT, return false so VK_MEDIA_PLAY_PAUSE fires!
+        if matches!(action, "play_pause" | "play" | "pause") {
+            std::thread::sleep(Duration::from_millis(130));
+            let status_after = session
+                .GetPlaybackInfo()
+                .ok()
+                .and_then(|p| p.PlaybackStatus().ok());
+            let is_playing_now = status_after
+                == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+            let expected_playing = match action {
+                "play" => true,
+                "pause" => false,
+                _ => !was_playing,
+            };
+            if is_playing_now != expected_playing {
+                return false;
+            }
+        }
+        true
     }
 }

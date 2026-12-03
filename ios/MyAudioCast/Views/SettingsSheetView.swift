@@ -199,9 +199,13 @@ struct SettingsSheetView: View {
             .navigationTitle("오디오 설정")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
+                client.setSettingsSheetOpen(true)
                 if client.isConnected {
                     client.requestPCAudioApps()
                 }
+            }
+            .onDisappear {
+                client.setSettingsSheetOpen(false)
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

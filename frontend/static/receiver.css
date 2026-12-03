@@ -366,6 +366,13 @@ button:active:not(:disabled) {
   animation: goldPulse 2.8s ease-in-out infinite;
 }
 
+.t-btn.play.is-playing {
+  background: #14393b;
+  border-color: var(--mint);
+  color: var(--mint);
+  animation: prismBorderGlow 3.6s linear infinite;
+}
+
 /* Volumes */
 .vol-group {
   display: flex;

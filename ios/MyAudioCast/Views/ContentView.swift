@@ -29,6 +29,10 @@ struct ContentView: View {
         scenePhase == .active
     }
 
+    private var isStageAnimating: Bool {
+        isForeground && !showSettings && !showConnectionSheet && !showScanner
+    }
+
     private var isUrlHost: Bool {
         let lower = client.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return lower.contains("://") || lower.contains(".trycloudflare.com")
@@ -54,7 +58,7 @@ struct ContentView: View {
                     isListening: client.isConnected && client.isListening,
                     isPlayingMedia: client.isConnected && (client.nowPlaying?.playing ?? false),
                     receivedKbps: client.isConnected ? client.receivedKbps : 0,
-                    isForeground: isForeground,
+                    isForeground: isStageAnimating,
                     formatBadge: client.isConnected ? stageFormatBadge : "STANDBY",
                     sourceBadge: client.isConnected ? stageSourceBadge : "PC 대기 중",
                     celebrationTick: pixelFX.stageCelebrationTick,
@@ -239,10 +243,10 @@ struct ContentView: View {
                             .frame(width: 34, height: 34)
                     }
 
-                    // Transport + Listen ON/OFF (every button emits exact border shockwaves & sparks!)
+                    // Transport + Listen ON/OFF (distinct Play ▶ vs Pause ⏸ icon & color!)
                     HStack(spacing: 8) {
                         pixelTransportButton(icon: "backward.fill", action: "prev")
-                        pixelTransportButton(icon: "playpause.fill", action: "play_pause", prominent: true)
+                        pixelPlayPauseButton
                         pixelTransportButton(icon: "forward.fill", action: "next")
 
                         PixelFXButton(fx: pixelFX, style: .major) {
@@ -507,6 +511,24 @@ struct ContentView: View {
     }
 
     // MARK: - Subcomponents
+
+    private var pixelPlayPauseButton: some View {
+        let isPlaying = client.nowPlaying?.playing ?? false
+        return PixelFXButton(fx: pixelFX, style: .major) {
+            client.sendMediaAction("play_pause")
+        } label: {
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(isPlaying ? PixelPalette.mint : PixelPalette.gold)
+                .frame(width: 52, height: 44)
+                .pixelBox(
+                    background: isPlaying ? PixelPalette.mintBg : PixelPalette.goldBg,
+                    border: isPlaying ? PixelPalette.mint : PixelPalette.gold
+                )
+                .pixelShimmer(active: isForeground)
+        }
+        .accessibilityLabel(isPlaying ? "PC 미디어 일시정지" : "PC 미디어 재생")
+    }
 
     private func pixelTransportButton(icon: String, action: String, prominent: Bool = false) -> some View {
         PixelFXButton(fx: pixelFX, style: prominent ? .major : .tap) {

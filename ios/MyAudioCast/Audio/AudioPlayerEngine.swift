@@ -572,7 +572,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
         rebuildGraphAndStart(reattach: false)
     }
 
-    private func rebuildGraphAndStart(reattach: Bool) {
+    private func rebuildGraphAndStart(reattach: Bool, retryCount: Int = 0) {
         if engine.isRunning {
             engine.stop()
         }
@@ -584,8 +584,25 @@ final class AudioPlayerEngine: @unchecked Sendable {
         engine.disconnectNodeOutput(sourceNode)
         engine.connect(sourceNode, to: engine.mainMixerNode, format: pcmFormat)
         engine.prepare()
-        try? engine.start()
-        lastEngineRecoveryAt = Date()
+        do {
+            try engine.start()
+            lastEngineRecoveryAt = Date()
+        } catch {
+            lastEngineRecoveryAt = Date()
+            if retryCount < 3 {
+                audioQueue.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                    guard let self = self, self.isRunning, !self.isInterrupted else { return }
+                    self.configureSession(
+                        mixWithOthers: self.currentMixWithOthers,
+                        latencyMode: self.currentLatencyMode,
+                        btProfile: self.currentBtProfile,
+                        sampleRate: self.currentSampleRate
+                    )
+                    self.engine.reset()
+                    self.rebuildGraphAndStart(reattach: true, retryCount: retryCount + 1)
+                }
+            }
+        }
     }
 
     private func configureSession(

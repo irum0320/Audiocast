@@ -46,6 +46,7 @@ windows = { version = "0.58", features = [
     "Win32_System_JobObjects",
     "Media_Control",
     "Foundation",
+    "Foundation_Collections",
 ] }
 
 [dev-dependencies]

@@ -235,6 +235,7 @@ final class AudioCastClient: ObservableObject {
     private var shouldResumeListening = false
     private var userInitiatedDisconnect = false
     private var isInForeground = true
+    private var isSettingsSheetOpen = false
     private var reconnectAttempt = 0
     private var fallbackQueue: [String] = []
     private var lastPathSignature: String?
@@ -308,6 +309,28 @@ final class AudioCastClient: ObservableObject {
                     self.scheduleAutoReconnect(immediate: true, reason: "네트워크 전환 감지")
                 }
             }
+        }
+    }
+
+    func setSettingsSheetOpen(_ open: Bool) {
+        isSettingsSheetOpen = open
+        if open {
+            if isListening {
+                refreshStats()
+            }
+            statsTimer?.invalidate()
+            statsTimer = nil
+        } else {
+            if isListening && isInForeground {
+                refreshStats()
+                startStatsTimer()
+            }
+        }
+    }
+
+    func refreshDiagnosticsOnce() {
+        if isListening {
+            refreshStats()
         }
     }
 
@@ -690,15 +713,18 @@ final class AudioCastClient: ObservableObject {
         udpFallbackTimer = nil
         guard !isUsingTunnel, transport == .udp else { return }
 
-        udpFallbackTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: false) { [weak self] _ in
+        udpFallbackTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self,
                       self.isListening,
                       !self.isUsingTunnel,
-                      self.transport == .udp,
-                      !self.udpActive
+                      self.transport == .udp
                 else { return }
+                // Fall back to WebSocket/TCP if UDP handshake didn't complete OR zero audio packets arrived!
+                let rxPackets = self.player.snapshotStats().packetCount
+                guard !self.udpActive || rxPackets == 0 else { return }
                 self.udpReceiver.stop()
+                self.udpActive = false
                 self.tcpFallbackActive = true
                 self.sendJSON(["type": "listen", "enabled": true, "transport": "tcp"])
             }
@@ -857,7 +883,7 @@ final class AudioCastClient: ObservableObject {
 
     private func startStatsTimer() {
         statsTimer?.invalidate()
-        guard isInForeground else {
+        guard isInForeground, !isSettingsSheetOpen else {
             statsTimer = nil
             return
         }
@@ -964,16 +990,19 @@ final class AudioCastClient: ObservableObject {
         case "pong":
             lastPongDate = Date()
             if let ts = json["ts"] as? String, let sent = pingStartTimes.removeValue(forKey: ts) {
-                let prevExt = isExternalNetwork
-                rttMs = Int(Date().timeIntervalSince(sent) * 1000.0)
-                if isListening && prevExt != isExternalNetwork {
-                    player.updateSettings(
-                        frameMs: frameMs,
-                        latencyMode: latencyMode,
-                        btProfile: btProfile,
-                        mixWithOthers: mixWithOthers,
-                        isTunnel: isExternalNetwork
-                    )
+                let measured = Int(Date().timeIntervalSince(sent) * 1000.0)
+                if !isSettingsSheetOpen {
+                    let prevExt = isExternalNetwork
+                    rttMs = measured
+                    if isListening && prevExt != isExternalNetwork {
+                        player.updateSettings(
+                            frameMs: frameMs,
+                            latencyMode: latencyMode,
+                            btProfile: btProfile,
+                            mixWithOthers: mixWithOthers,
+                            isTunnel: isExternalNetwork
+                        )
+                    }
                 }
             }
 
@@ -1113,7 +1142,13 @@ final class AudioCastClient: ObservableObject {
               let data = try? JSONSerialization.data(withJSONObject: payload),
               let str = String(data: data, encoding: .utf8)
         else { return }
-        task.send(.string(str)) { _ in }
+        task.send(.string(str)) { [weak self, weak task] error in
+            guard let error = error else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self, let task = task, self.wsTask === task else { return }
+                self.handleSocketFailure(error)
+            }
+        }
     }
 
     private static func resolveEndpoint(raw: String, fallbackPort: Int) -> ResolvedEndpoint? {

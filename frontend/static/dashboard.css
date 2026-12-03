@@ -520,6 +520,13 @@ button:active:not(:disabled) {
 }
 
 .icon-btn.primary {
+  background: #3d2c12;
+  border-color: var(--gold);
+  color: var(--gold);
+  animation: goldPulse 2.8s ease-in-out infinite;
+}
+
+.icon-btn.primary.playing {
   background: #14393b;
   border-color: var(--mint);
   color: var(--mint);
