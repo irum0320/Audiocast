@@ -5,8 +5,8 @@ import UIKit
 private struct AudioRoutePickerView: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = .secondaryLabel
-        picker.activeTintColor = .systemBlue
+        picker.tintColor = UIColor(red: 0.635, green: 0.675, blue: 0.796, alpha: 1.0)
+        picker.activeTintColor = UIColor(red: 0.369, green: 0.918, blue: 0.831, alpha: 1.0)
         picker.prioritizesVideoDevices = false
         return picker
     }
@@ -17,16 +17,17 @@ private struct AudioRoutePickerView: UIViewRepresentable {
 struct ContentView: View {
     @StateObject private var client = AudioCastClient()
     @StateObject private var bonjour = BonjourBrowser()
+    @StateObject private var pixelFX = PixelFXManager()
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var portInput: String = "8765"
     @State private var showScanner = false
     @State private var showSettings = false
-    @State private var showConnectionEditor = false
+    @State private var showConnectionSheet = false
 
-    private var surfaceBg: Color { Color(uiColor: .systemGroupedBackground) }
-    private var cardBg: Color { Color(uiColor: .secondarySystemGroupedBackground) }
-    private var subtleFill: Color { Color(uiColor: .tertiarySystemFill) }
+    private var isForeground: Bool {
+        scenePhase == .active
+    }
 
     private var isUrlHost: Bool {
         let lower = client.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -38,53 +39,30 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                GameModeActivatorView(isActive: shouldActivateGameMode)
-                    .frame(width: 1, height: 1)
-                    .allowsHitTesting(false)
+        ZStack {
+            PixelPalette.bg.ignoresSafeArea()
 
-                ScrollView {
-                    VStack(spacing: 16) {
-                        playbackCard
+            GameModeActivatorView(isActive: shouldActivateGameMode)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
 
-                        if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
-                            spatialAudioNotice
-                        }
+            VStack(spacing: 12) {
+                topBar
 
-                        latencySection
-                        connectionSection
-
-                        if client.isListening {
-                            telemetryFooter
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-                    .padding(.bottom, 28)
-                }
-                .background(surfaceBg.ignoresSafeArea())
-            }
-            .navigationTitle("AudioCast")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .navigationBarTrailing) {
-                    Button {
-                        showScanner = true
-                    } label: {
-                        Image(systemName: "qrcode.viewfinder")
-                    }
-                    .accessibilityLabel("QR 스캔")
-
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "slider.horizontal.3")
-                    }
-                    .accessibilityLabel("오디오 설정")
+                if client.isConnected {
+                    connectedBody
+                } else {
+                    disconnectedBody
                 }
             }
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+
+            PixelBurstOverlay(fx: pixelFX, isForeground: isForeground)
+                .ignoresSafeArea()
         }
+        .preferredColorScheme(.dark)
         .onAppear {
             portInput = String(client.port)
             if !client.isConnected {
@@ -94,6 +72,9 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             let active = (phase == .active)
             client.setForeground(active)
+            if !active {
+                pixelFX.clearAll()
+            }
             if active && !client.isConnected {
                 bonjour.startBrowsing()
             } else {
@@ -103,8 +84,15 @@ struct ContentView: View {
         .onChange(of: client.isConnected) { connected in
             if connected {
                 bonjour.stopBrowsing()
+                showConnectionSheet = false
+                pixelFX.celebrateConnection()
             } else if scenePhase == .active {
                 bonjour.startBrowsing()
+            }
+        }
+        .onChange(of: client.isListening) { listening in
+            if listening {
+                pixelFX.celebrateConnection()
             }
         }
         .sheet(isPresented: $showScanner) {
@@ -123,422 +111,529 @@ struct ContentView: View {
         .sheet(isPresented: $showSettings) {
             SettingsSheetView(client: client)
         }
+        .sheet(isPresented: $showConnectionSheet) {
+            connectionManagerSheet
+        }
     }
 
-    // MARK: - Top Status Indicator
+    // MARK: - Top Pixel Header Bar
 
-    private var statusPill: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(statusDotColor)
-                .frame(width: 8, height: 8)
-            Text(shortStatusLabel)
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
-                .lineLimit(1)
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                pixelFX.burst(atNormalized: CGPoint(x: 0.25, y: 0.08), style: .tap)
+                if client.isConnected {
+                    showConnectionSheet = true
+                } else {
+                    bonjour.refresh()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Rectangle()
+                        .fill(statusDotColor)
+                        .frame(width: 9, height: 9)
+                    Text(headerStatusTitle)
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(PixelPalette.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if client.isConnected {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(PixelPalette.textMuted)
+                    }
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 36)
+                .pixelBox(background: PixelPalette.panel, border: client.isConnected ? PixelPalette.mint : PixelPalette.border)
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 6)
+
+            Button {
+                pixelFX.burst(atNormalized: CGPoint(x: 0.78, y: 0.08), style: .tap)
+                showScanner = true
+            } label: {
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(PixelPalette.gold)
+                    .frame(width: 36, height: 36)
+                    .pixelBox(background: PixelPalette.panel, border: PixelPalette.border)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("QR 스캔")
+
+            Button {
+                pixelFX.burst(atNormalized: CGPoint(x: 0.90, y: 0.08), style: .tap)
+                showSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(PixelPalette.mint)
+                    .frame(width: 36, height: 36)
+                    .pixelBox(background: PixelPalette.panel, border: PixelPalette.border)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("오디오 설정")
         }
     }
 
     private var statusDotColor: Color {
-        if client.isConnected { return .green }
-        if client.isConnecting || client.isReconnecting { return .orange }
-        return Color(uiColor: .tertiaryLabel)
+        if client.isConnected { return PixelPalette.mint }
+        if client.isConnecting || client.isReconnecting { return PixelPalette.gold }
+        return PixelPalette.textDim
     }
 
-    private var shortStatusLabel: String {
-        if client.isConnected { return client.activeRoute.label }
-        if client.isReconnecting { return "재연결 중" }
-        if client.isConnecting { return "연결 중" }
-        return "오프라인"
-    }
-
-    // MARK: - Main Playback Card
-
-    private var playbackCard: some View {
-        VStack(spacing: 18) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(client.isListening ? Color.accentColor.opacity(0.14) : subtleFill)
-                        .frame(width: 52, height: 52)
-                    Image(systemName: client.isListening ? "waveform" : "hifispeaker.fill")
-                        .font(.system(size: 22, weight: .medium))
-                        .foregroundColor(client.isListening ? .accentColor : .secondary)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(primaryTitle)
-                        .font(.headline)
-                        .foregroundColor(.primary)
-                        .lineLimit(1)
-                    Text(primarySubtitle)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 8)
-
-                AudioRoutePickerView()
-                    .frame(width: 34, height: 34)
-            }
-
-            Button {
-                if client.isConnected {
-                    client.toggleListening()
-                } else {
-                    client.connect(host: client.host, port: Int(portInput) ?? 8765, autoListen: true)
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    if client.isConnecting || client.isReconnecting {
-                        ProgressView()
-                            .tint(.white)
-                            .scaleEffect(0.85)
-                    } else {
-                        Image(systemName: client.isListening ? "stop.fill" : "play.fill")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    Text(primaryButtonTitle)
-                        .font(.body.weight(.semibold))
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 48)
-                .background(primaryButtonColor)
-                .foregroundColor(.white)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .disabled(!client.isConnected && client.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            if client.isConnected {
-                HStack(spacing: 0) {
-                    mediaControlButton(icon: "backward.fill", action: "prev")
-                    mediaControlButton(icon: "playpause.fill", action: "play_pause", prominent: true)
-                    mediaControlButton(icon: "forward.fill", action: "next")
-                }
-                .padding(.vertical, 2)
-
-                Divider()
-
-                VStack(spacing: 12) {
-                    HStack(spacing: 10) {
-                        Button {
-                            client.togglePCMute()
-                        } label: {
-                            Image(systemName: client.pcMuted ? "speaker.slash.fill" : "desktopcomputer")
-                                .font(.subheadline)
-                                .foregroundColor(client.pcMuted ? .red : .secondary)
-                                .frame(width: 24)
-                        }
-                        .accessibilityLabel("PC 음소거")
-
-                        Slider(
-                            value: Binding(
-                                get: { Double(client.pcVolume) },
-                                set: { client.setPCVolume(Float($0)) }
-                            ),
-                            in: 0...1
-                        )
-
-                        Text("\(Int(client.pcVolume * 100))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(.secondary)
-                            .frame(width: 38, alignment: .trailing)
-                    }
-
-                    HStack(spacing: 10) {
-                        Image(systemName: "iphone")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
-                            .frame(width: 24)
-
-                        Slider(value: $client.localVolume, in: 0...1)
-
-                        Text("\(Int(client.localVolume * 100))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(.secondary)
-                            .frame(width: 38, alignment: .trailing)
-                    }
-                }
-            }
+    private var headerStatusTitle: String {
+        if client.isConnected {
+            let shortHost = client.host
+                .replacingOccurrences(of: "https://", with: "")
+                .replacingOccurrences(of: "http://", with: "")
+            return "\(client.activeRoute.label) · \(shortHost)"
         }
-        .padding(18)
-        .background(cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private var primaryTitle: String {
-        if let title = client.nowPlaying?.title, !title.isEmpty {
-            return title
-        }
-        return client.isConnected ? "PC 오디오" : "연결된 PC 없음"
-    }
-
-    private var activeSourceTag: String? {
-        guard client.audioSourceMode != .all, !client.audioSourceName.isEmpty else { return nil }
-        return client.audioSourceMode == .include
-            ? "\(client.audioSourceName)만"
-            : "\(client.audioSourceName) 제외"
-    }
-
-    private var primarySubtitle: String {
-        if let artist = client.nowPlaying?.artist, !artist.isEmpty {
-            if let tag = activeSourceTag {
-                return "\(artist) · \(tag)"
-            }
-            return artist
-        }
-        if client.isListening {
-            let srKhz = client.streamSampleRate % 1000 == 0
-                ? "\(client.streamSampleRate / 1000)kHz"
-                : String(format: "%.1fkHz", Double(client.streamSampleRate) / 1000.0)
-            let fmtLabel = client.codec == .pcm24 ? "24-bit · \(srKhz)" : client.codec.displayName
-            let suffix = activeSourceTag.map { "\(fmtLabel) · \($0)" } ?? fmtLabel
-            if !client.routeName.isEmpty {
-                return "\(client.routeName) · \(suffix)"
-            }
-            return "실시간 스트리밍 · \(suffix)"
-        }
-        return client.statusText
-    }
-
-    private var primaryButtonTitle: String {
-        if client.isListening { return "수신 중지" }
         if client.isReconnecting { return "재연결 중..." }
         if client.isConnecting { return "연결 중..." }
-        if client.isConnected { return "PC 오디오 듣기" }
-        return "연결하고 듣기"
+        return "AUDIOCAST · 오프라인"
     }
 
-    private var primaryButtonColor: Color {
-        if client.isListening { return .red }
-        return Color.accentColor
-    }
+    // MARK: - Connected Full-Screen Balanced Layout (Zero Dead Space)
 
-    private func mediaControlButton(icon: String, action: String, prominent: Bool = false) -> some View {
-        Button {
-            client.sendMediaAction(action)
-        } label: {
-            Image(systemName: icon)
-                .font(prominent ? .title3.weight(.semibold) : .body.weight(.medium))
-                .foregroundColor(.primary)
+    private var connectedBody: some View {
+        VStack(spacing: 12) {
+            // 1. Expanding Hero Goblin-World Pixel Diorama Stage
+            GoblinPixelStageView(
+                isListening: client.isListening,
+                isPlayingMedia: client.nowPlaying?.playing ?? false,
+                receivedKbps: client.receivedKbps,
+                isForeground: isForeground,
+                formatBadge: stageFormatBadge,
+                sourceBadge: stageSourceBadge,
+                celebrationTick: pixelFX.stageCelebrationTick
+            )
+            .frame(minHeight: 220, maxHeight: .infinity)
+
+            if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
+                spatialAudioNotice
+            }
+
+            // 2. Now Playing + Transport + PC Volume Pixel Deck
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(primaryTitle)
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(PixelPalette.text)
+                            .lineLimit(1)
+                        Text(primarySubtitle)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(PixelPalette.textMuted)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    AudioRoutePickerView()
+                        .frame(width: 34, height: 34)
+                }
+
+                // Transport + Listen ON/OFF in one crisp balanced row
+                HStack(spacing: 8) {
+                    pixelTransportButton(icon: "backward.fill", action: "prev", burstX: 0.14)
+                    pixelTransportButton(icon: "playpause.fill", action: "play_pause", prominent: true, burstX: 0.30)
+                    pixelTransportButton(icon: "forward.fill", action: "next", burstX: 0.46)
+
+                    Button {
+                        pixelFX.burst(atNormalized: CGPoint(x: 0.76, y: 0.72), style: .major)
+                        client.toggleListening()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: client.isListening ? "stop.fill" : "play.fill")
+                                .font(.system(size: 13, weight: .bold))
+                            Text(client.isListening ? "수신 중지" : "듣기 시작")
+                                .font(.system(size: 13.5, weight: .bold))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(client.isListening ? PixelPalette.coral : PixelPalette.mint)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .pixelBox(
+                            background: client.isListening ? PixelPalette.coralBg : PixelPalette.mintBg,
+                            border: client.isListening ? PixelPalette.coral : PixelPalette.mint
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Single Clean PC Volume Bar (Phone App Volume is in Settings!)
+                HStack(spacing: 10) {
+                    Button {
+                        pixelFX.burst(atNormalized: CGPoint(x: 0.12, y: 0.80), style: .tap)
+                        client.togglePCMute()
+                    } label: {
+                        Image(systemName: client.pcMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(client.pcMuted ? PixelPalette.coral : PixelPalette.gold)
+                            .frame(width: 32, height: 30)
+                            .pixelBox(
+                                background: client.pcMuted ? PixelPalette.coralBg : PixelPalette.panelAlt,
+                                border: client.pcMuted ? PixelPalette.coral : PixelPalette.border
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("PC 음소거")
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(client.pcVolume) },
+                            set: { client.setPCVolume(Float($0)) }
+                        ),
+                        in: 0...1
+                    )
+                    .tint(PixelPalette.gold)
+
+                    Text("\(Int(client.pcVolume * 100))%")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(PixelPalette.textMuted)
+                        .frame(width: 40, alignment: .trailing)
+                }
+            }
+            .padding(14)
+            .pixelBox()
+
+            // 3. Pixel Segmented Latency Mode Bar
+            pixelLatencyBar
+
+            // 4. Compact Telemetry Footer (tap for Settings)
+            Button {
+                pixelFX.burst(atNormalized: CGPoint(x: 0.5, y: 0.94), style: .tap)
+                showSettings = true
+            } label: {
+                HStack(spacing: 8) {
+                    if client.isListening {
+                        Text("RTT \(client.rttMs.map { "\($0)ms" } ?? "-")")
+                        Text("/")
+                        Text("BUF \(client.bufferedMs)ms")
+                        Text("/")
+                        Text("\(client.receivedKbps) kbps")
+                        Text("/")
+                        Text(activeTransportBadge)
+                    } else {
+                        Text("탭하여 앱 격리 · Hi-Res 24-bit · 블루투스 설정 열기")
+                    }
+                }
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundColor(client.isListening ? PixelPalette.mint : PixelPalette.textDim)
                 .frame(maxWidth: .infinity)
-                .frame(height: 40)
-                .contentShape(Rectangle())
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
     }
 
-    // MARK: - Spatial Audio Contextual Notice
+    // MARK: - Disconnected Layout
 
-    private var spatialAudioNotice: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.subheadline)
-                .foregroundColor(.orange)
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("스테레오 공간화 켜짐")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.primary)
-                Text("제어센터 볼륨 길게 누르기에서 공간 음향을 끄면 블루투스 지연이 약 100ms 줄어듭니다.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+    private var disconnectedBody: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 12) {
+                GoblinPixelStageView(
+                    isListening: false,
+                    isPlayingMedia: false,
+                    receivedKbps: 0,
+                    isForeground: isForeground,
+                    formatBadge: "STANDBY",
+                    sourceBadge: "PC 대기 중",
+                    celebrationTick: pixelFX.stageCelebrationTick
+                )
+                .frame(height: 218)
+
+                // Quick QR CTA
+                Button {
+                    pixelFX.burst(atNormalized: CGPoint(x: 0.5, y: 0.45), style: .major)
+                    showScanner = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.system(size: 17, weight: .bold))
+                        Text("PC 대시보드 QR 스캔으로 바로 연결")
+                            .font(.system(size: 14.5, weight: .bold))
+                    }
+                    .foregroundColor(PixelPalette.mint)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .pixelBox(background: PixelPalette.mintBg, border: PixelPalette.mint)
+                }
+                .buttonStyle(.plain)
+
+                // Saved Routes + Bonjour + Manual Input
+                connectionControlsCard(closeSheetOnConnect: false)
+
+                pixelLatencyBar
+            }
+            .padding(.bottom, 12)
+        }
+    }
+
+    // MARK: - Connection Controls Card (Shared by Disconnected Screen & Connection Sheet)
+
+    private func connectionControlsCard(closeSheetOnConnect: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("PC 연결 경로")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(PixelPalette.textMuted)
+                Spacer()
+                Button {
+                    pixelFX.burst(atNormalized: CGPoint(x: 0.85, y: 0.55), style: .tap)
+                    bonjour.refresh()
+                } label: {
+                    Label("주변 검색", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(PixelPalette.gold)
+                }
+            }
+
+            if !bonjour.devices.isEmpty {
+                VStack(spacing: 6) {
+                    ForEach(bonjour.devices) { pc in
+                        Button {
+                            pixelFX.burst(atNormalized: CGPoint(x: 0.5, y: 0.6), style: .major)
+                            client.connect(host: pc.host, port: pc.port, autoListen: true)
+                            portInput = String(pc.port)
+                            if closeSheetOnConnect { showConnectionSheet = false }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "desktopcomputer")
+                                    .foregroundColor(PixelPalette.mint)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(pc.name)
+                                        .font(.system(size: 13.5, weight: .bold))
+                                        .foregroundColor(PixelPalette.text)
+                                    Text("\(pc.host):\(pc.port)")
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundColor(PixelPalette.textMuted)
+                                }
+                                Spacer()
+                                Text("연결")
+                                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                    .foregroundColor(PixelPalette.mint)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .pixelBox(background: PixelPalette.well, border: PixelPalette.border)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if hasSavedRoutes {
+                HStack(spacing: 8) {
+                    if !client.savedLanEndpoint.isEmpty {
+                        quickRouteButton(
+                            title: "Wi-Fi",
+                            symbol: "wifi",
+                            target: client.savedLanEndpoint,
+                            isSelected: client.isConnected && client.activeRoute == .lan,
+                            closeSheet: closeSheetOnConnect
+                        )
+                    }
+                    if !client.savedTailscaleEndpoint.isEmpty {
+                        quickRouteButton(
+                            title: "Tailscale",
+                            symbol: "lock.shield",
+                            target: client.savedTailscaleEndpoint,
+                            isSelected: client.isConnected && client.activeRoute == .tailscale,
+                            closeSheet: closeSheetOnConnect
+                        )
+                    }
+                    if !client.savedPublicUrl.isEmpty {
+                        quickRouteButton(
+                            title: "외부망",
+                            symbol: "globe",
+                            target: client.savedPublicUrl,
+                            isSelected: client.isConnected && client.activeRoute == .tunnel,
+                            closeSheet: closeSheetOnConnect
+                        )
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("IP 또는 외부망 터널 주소", text: $client.host)
+                    .keyboardType(.URL)
+                    .submitLabel(.go)
+                    .onSubmit {
+                        client.connect(host: client.host, port: Int(portInput) ?? 8765, autoListen: true)
+                        if closeSheetOnConnect { showConnectionSheet = false }
+                    }
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundColor(PixelPalette.text)
+                    .padding(.horizontal, 10)
+                    .frame(height: 40)
+                    .background(PixelPalette.well)
+                    .overlay(Rectangle().strokeBorder(PixelPalette.border, lineWidth: 2))
+
+                if !isUrlHost {
+                    TextField("포트", text: $portInput)
+                        .keyboardType(.numberPad)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundColor(PixelPalette.text)
+                        .multilineTextAlignment(.center)
+                        .frame(width: 62, height: 40)
+                        .background(PixelPalette.well)
+                        .overlay(Rectangle().strokeBorder(PixelPalette.border, lineWidth: 2))
+                }
+
+                Button {
+                    pixelFX.burst(atNormalized: CGPoint(x: 0.85, y: 0.72), style: .major)
+                    client.connect(host: client.host, port: Int(portInput) ?? 8765, autoListen: true)
+                    if closeSheetOnConnect { showConnectionSheet = false }
+                } label: {
+                    Text("연결")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(PixelPalette.gold)
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                        .pixelBox(background: PixelPalette.goldBg, border: PixelPalette.gold)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .pixelBox()
     }
 
-    // MARK: - Latency Mode Selector
+    // MARK: - Connection Sheet (Opened from Header Pill when Connected)
 
-    private var latencySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("지연 모드", selection: Binding(
-                get: { client.latencyMode },
-                set: { client.setLatencyMode($0) }
-            )) {
-                ForEach(LatencyMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
+    private var connectionManagerSheet: some View {
+        NavigationStack {
+            ZStack {
+                PixelPalette.bg.ignoresSafeArea()
+                ScrollView {
+                    VStack(spacing: 14) {
+                        connectionControlsCard(closeSheetOnConnect: true)
 
-            Text(client.latencyMode.subtitle)
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .padding(.horizontal, 2)
-        }
-        .padding(16)
-        .background(cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    // MARK: - Connection Section
-
-    private var connectionSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Text("PC 연결")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.secondary)
-                statusPill
-                Spacer()
-                if client.isConnected {
-                    Button(showConnectionEditor ? "접기" : "변경") {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            showConnectionEditor.toggle()
-                        }
-                    }
-                    .font(.subheadline)
-
-                    Button("해제", role: .destructive) {
-                        client.disconnect()
-                    }
-                    .font(.subheadline)
-                    .padding(.leading, 8)
-                } else {
-                    Button {
-                        bonjour.refresh()
-                    } label: {
-                        Label("주변 검색", systemImage: "arrow.clockwise")
-                            .font(.caption.weight(.medium))
-                    }
-                }
-            }
-
-            if client.isConnected && !showConnectionEditor {
-                HStack(spacing: 10) {
-                    Image(systemName: client.activeRoute.symbolName)
-                        .foregroundColor(.accentColor)
-                        .frame(width: 22)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(client.host)
-                            .font(.subheadline.monospaced())
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Text("\(client.activeRoute.label) · \(activeTransportBadge)")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    Spacer()
-                }
-            } else {
-                if !bonjour.devices.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(Array(bonjour.devices.enumerated()), id: \.element.id) { idx, pc in
-                            if idx > 0 {
-                                Divider().padding(.leading, 34)
-                            }
+                        if client.isConnected {
                             Button {
-                                client.connect(host: pc.host, port: pc.port, autoListen: true)
-                                portInput = String(pc.port)
-                                showConnectionEditor = false
+                                client.disconnect()
+                                showConnectionSheet = false
                             } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "desktopcomputer")
-                                        .foregroundColor(.accentColor)
-                                        .frame(width: 22)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(pc.name)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundColor(.primary)
-                                        Text("\(pc.host):\(pc.port)")
-                                            .font(.caption.monospaced())
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundColor(Color(uiColor: .tertiaryLabel))
-                                }
-                                .padding(.vertical, 10)
-                                .contentShape(Rectangle())
+                                Text("현재 PC 연결 해제")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundColor(PixelPalette.coral)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 44)
+                                    .pixelBox(background: PixelPalette.coralBg, border: PixelPalette.coral)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .background(subtleFill.opacity(0.6))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(16)
                 }
-
-                if hasSavedRoutes {
-                    HStack(spacing: 8) {
-                        if !client.savedLanEndpoint.isEmpty {
-                            quickRouteButton(
-                                title: "Wi-Fi",
-                                symbol: "wifi",
-                                target: client.savedLanEndpoint,
-                                isSelected: client.isConnected && client.activeRoute == .lan
-                            )
-                        }
-                        if !client.savedTailscaleEndpoint.isEmpty {
-                            quickRouteButton(
-                                title: "Tailscale",
-                                symbol: "lock.shield",
-                                target: client.savedTailscaleEndpoint,
-                                isSelected: client.isConnected && client.activeRoute == .tailscale
-                            )
-                        }
-                        if !client.savedPublicUrl.isEmpty {
-                            quickRouteButton(
-                                title: "외부망",
-                                symbol: "globe",
-                                target: client.savedPublicUrl,
-                                isSelected: client.isConnected && client.activeRoute == .tunnel
-                            )
-                        }
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    TextField("IP 또는 외부망 터널 주소", text: $client.host)
-                        .keyboardType(.URL)
-                        .submitLabel(.go)
-                        .onSubmit {
-                            client.connect(host: client.host, port: Int(portInput) ?? 8765)
-                            showConnectionEditor = false
-                        }
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.subheadline.monospaced())
-                        .padding(.horizontal, 12)
-                        .frame(height: 40)
-                        .background(subtleFill)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-                    if !isUrlHost {
-                        TextField("포트", text: $portInput)
-                            .keyboardType(.numberPad)
-                            .font(.subheadline.monospaced())
-                            .multilineTextAlignment(.center)
-                            .frame(width: 64, height: 40)
-                            .background(subtleFill)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-
-                    Button {
-                        client.connect(host: client.host, port: Int(portInput) ?? 8765)
-                        showConnectionEditor = false
-                    } label: {
-                        Text("연결")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .frame(height: 40)
-                            .background(Color.accentColor)
-                            .foregroundColor(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
+            }
+            .navigationTitle("PC 연결 관리")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("닫기") { showConnectionSheet = false }
                 }
             }
         }
-        .padding(16)
-        .background(cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .preferredColorScheme(.dark)
     }
+
+    // MARK: - Subcomponents
+
+    private func pixelTransportButton(icon: String, action: String, prominent: Bool = false, burstX: CGFloat) -> some View {
+        Button {
+            pixelFX.burst(atNormalized: CGPoint(x: burstX, y: 0.72), style: prominent ? .major : .tap)
+            client.sendMediaAction(action)
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: prominent ? 16 : 14, weight: .bold))
+                .foregroundColor(prominent ? PixelPalette.gold : PixelPalette.text)
+                .frame(width: prominent ? 52 : 44, height: 44)
+                .pixelBox(
+                    background: prominent ? PixelPalette.goldBg : PixelPalette.panelAlt,
+                    border: prominent ? PixelPalette.gold : PixelPalette.border
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var pixelLatencyBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(Array(LatencyMode.allCases.enumerated()), id: \.element.id) { idx, mode in
+                    let isSelected = client.latencyMode == mode
+                    Button {
+                        let bx = CGFloat(idx) * 0.3 + 0.2
+                        pixelFX.burst(atNormalized: CGPoint(x: bx, y: 0.87), style: .tap)
+                        client.setLatencyMode(mode)
+                    } label: {
+                        Text(mode.title)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(isSelected ? PixelPalette.gold : PixelPalette.textMuted)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 34)
+                            .background(isSelected ? PixelPalette.goldBg : PixelPalette.well)
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(isSelected ? PixelPalette.gold : PixelPalette.border, lineWidth: 1.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text(client.latencyMode.subtitle)
+                .font(.system(size: 11.5))
+                .foregroundColor(PixelPalette.textDim)
+                .lineLimit(1)
+        }
+        .padding(11)
+        .pixelBox()
+    }
+
+    private var spatialAudioNotice: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundColor(PixelPalette.gold)
+            Text("제어센터에서 공간 음향을 끄면 블루투스 지연이 ~100ms 줄어듭니다.")
+                .font(.system(size: 11.5))
+                .foregroundColor(PixelPalette.text)
+                .lineLimit(2)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pixelBox(background: PixelPalette.goldBg, border: PixelPalette.gold)
+    }
+
+    private func quickRouteButton(title: String, symbol: String, target: String, isSelected: Bool, closeSheet: Bool) -> some View {
+        Button {
+            pixelFX.burst(atNormalized: CGPoint(x: 0.5, y: 0.65), style: .major)
+            client.connect(host: target, port: Int(portInput) ?? 8765, autoListen: true)
+            if closeSheet { showConnectionSheet = false }
+        } label: {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 12, weight: .bold))
+                .lineLimit(1)
+                .foregroundColor(isSelected ? PixelPalette.mint : PixelPalette.text)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .pixelBox(
+                    background: isSelected ? PixelPalette.mintBg : PixelPalette.panelAlt,
+                    border: isSelected ? PixelPalette.mint : PixelPalette.border
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Computed Labels
 
     private var hasSavedRoutes: Bool {
         !client.savedLanEndpoint.isEmpty
@@ -546,48 +641,53 @@ struct ContentView: View {
             || !client.savedPublicUrl.isEmpty
     }
 
-    private func quickRouteButton(title: String, symbol: String, target: String, isSelected: Bool) -> some View {
-        Button {
-            client.connect(host: target, port: Int(portInput) ?? 8765, autoListen: true)
-            showConnectionEditor = false
-        } label: {
-            Label(title, systemImage: symbol)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .background(isSelected ? Color.accentColor.opacity(0.16) : subtleFill)
-                .foregroundColor(isSelected ? .accentColor : .primary)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    private var stageFormatBadge: String {
+        let srKhz = client.streamSampleRate % 1000 == 0
+            ? "\(client.streamSampleRate / 1000)kHz"
+            : String(format: "%.1fkHz", Double(client.streamSampleRate) / 1000.0)
+        switch client.codec {
+        case .opus:
+            return "OPUS \(client.bitrate / 1000)K"
+        case .pcm:
+            return "16-BIT · \(srKhz)"
+        case .pcm24:
+            return "24-BIT · \(srKhz)"
         }
-        .buttonStyle(.plain)
     }
 
-    // MARK: - Quiet Live Telemetry Footer
+    private var stageSourceBadge: String {
+        guard client.audioSourceMode != .all, !client.audioSourceName.isEmpty else {
+            return "PC 전체"
+        }
+        return client.audioSourceMode == .include
+            ? "\(client.audioSourceName)만"
+            : "\(client.audioSourceName) 제외"
+    }
+
+    private var primaryTitle: String {
+        if let title = client.nowPlaying?.title, !title.isEmpty {
+            return title
+        }
+        return client.isListening ? "PC 오디오 수신 중" : "PC와 연결됨"
+    }
+
+    private var primarySubtitle: String {
+        if let artist = client.nowPlaying?.artist, !artist.isEmpty {
+            return artist
+        }
+        if !client.routeName.isEmpty {
+            return "\(client.routeName) · 캐릭터를 탭해보세요"
+        }
+        return "캐릭터를 탭해보세요"
+    }
 
     private var activeTransportBadge: String {
         if client.isUsingTunnel { return "WSS" }
         if client.transport == .udp {
             if client.udpActive { return "UDP" }
-            if client.tcpFallbackActive { return "TCP(자동)" }
-            return "UDP 대기"
+            if client.tcpFallbackActive { return "TCP" }
+            return "UDP..."
         }
         return "TCP"
-    }
-
-    private var telemetryFooter: some View {
-        HStack(spacing: 10) {
-            Text("RTT \(client.rttMs.map { "\($0)ms" } ?? "-")")
-            Text("·")
-            Text("버퍼 \(client.bufferedMs)ms")
-            Text("·")
-            Text("\(client.receivedKbps) kbps")
-            Text("·")
-            Text(activeTransportBadge)
-        }
-        .font(.caption2.monospacedDigit())
-        .foregroundColor(.secondary)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 2)
     }
 }

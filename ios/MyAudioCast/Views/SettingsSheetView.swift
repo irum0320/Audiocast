@@ -9,6 +9,22 @@ struct SettingsSheetView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    HStack(spacing: 12) {
+                        Image(systemName: "iphone")
+                            .foregroundColor(.secondary)
+                        Slider(value: $client.localVolume, in: 0...1)
+                        Text("\(Int(client.localVolume * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                } header: {
+                    Text("앱 출력 볼륨")
+                } footer: {
+                    Text("아이폰 측면 볼륨 버튼 외에 앱 자체 출력 게인을 별도로 조절할 수 있습니다.")
+                }
+
                 if client.isConnected {
                     Section {
                         Picker("캡처 범위", selection: Binding(

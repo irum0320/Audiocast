@@ -570,6 +570,12 @@ fn embedded_asset(rel_path: &str) -> Option<&'static [u8]> {
         "static/dashboard.js" => Some(include_bytes!("../../frontend/static/dashboard.js")),
         "static/receiver.css" => Some(include_bytes!("../../frontend/static/receiver.css")),
         "static/receiver.js" => Some(include_bytes!("../../frontend/static/receiver.js")),
+        "static/pixel-stage.js" => Some(include_bytes!("../../frontend/static/pixel-stage.js")),
+        "static/pixel/goblin_bg.png" => Some(include_bytes!("../../frontend/static/pixel/goblin_bg.png")),
+        "static/pixel/char_idle.png" => Some(include_bytes!("../../frontend/static/pixel/char_idle.png")),
+        "static/pixel/char_walk.png" => Some(include_bytes!("../../frontend/static/pixel/char_walk.png")),
+        "static/pixel/char_dance.png" => Some(include_bytes!("../../frontend/static/pixel/char_dance.png")),
+        "static/pixel/char_cheer.png" => Some(include_bytes!("../../frontend/static/pixel/char_cheer.png")),
         "static/opus-decoder.min.js" => Some(include_bytes!("../../frontend/static/opus-decoder.min.js")),
         _ => None,
     }

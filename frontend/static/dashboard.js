@@ -8,17 +8,30 @@
   let lastQrSignature = "";
   let latestState = null;
   let audioApps = [];
+  let prevClientCount = 0;
+  let prevStreaming = null;
+  let stage = null;
+
+  const SVG_VOL_ON = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="11" y="5" width="2" height="6"/><rect x="13" y="3" width="1" height="10"/></svg>`;
+  const SVG_VOL_OFF = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="10" y="5" width="2" height="2"/><rect x="12" y="7" width="2" height="2"/><rect x="14" y="5" width="1" height="2"/><rect x="10" y="9" width="2" height="2"/><rect x="14" y="9" width="1" height="2"/></svg>`;
+
+  function initStage() {
+    const canvas = $("goblin-stage");
+    if (canvas && window.GoblinPixelStage) {
+      stage = new window.GoblinPixelStage(canvas, { width: 384, height: 158 });
+    }
+  }
 
   function tunnelStatusText(s) {
     if (!s.tunnel_available) return "cloudflared 미설치";
     if (!s.tunnel_enabled) return "외부 터널 꺼짐";
     const st = s.tunnel_status || "";
     if (st.startsWith("rate_limited:")) {
-      return `Cloudflare 요청 제한(429) — ${st.split(":")[1]}초 후 자동 재시도 중...`;
+      return `Cloudflare 요청 제한(429) · ${st.split(":")[1]}초 후 재시도`;
     }
-    if (st.startsWith("retrying:")) return `터널 재연결 중... (${st.split(":")[1]}초 후)`;
+    if (st.startsWith("retrying:")) return `터널 재연결 중 (${st.split(":")[1]}초 후)`;
     if (st.startsWith("error")) return `터널 오류: ${st}`;
-    return "외부망 터널 주소 생성 중... (3~8초)";
+    return "외부망 터널 주소 생성 중...";
   }
 
   function updateQrSection(s) {
@@ -27,8 +40,8 @@
     let tag = "같은 Wi-Fi";
     let qrAvailable = true;
     if (qrMode === "tailscale") {
-      tag = "Tailscale 가상망";
-      url = s.tailscale_url || "Tailscale 미실행 (Tailscale을 켜주세요)";
+      tag = "Tailscale";
+      url = s.tailscale_url || "Tailscale 미실행";
       qrAvailable = !!s.tailscale_url;
     } else if (qrMode === "public") {
       tag = "외부망 터널";
@@ -63,7 +76,7 @@
       if (!audioApps.length) {
         const opt = document.createElement("option");
         opt.value = "";
-        opt.textContent = "소리 재생 중인 앱이 없습니다 (앱에서 재생 후 ↻)";
+        opt.textContent = "소리 재생 중인 앱이 없습니다";
         sel.appendChild(opt);
         return;
       }
@@ -71,7 +84,7 @@
         const opt = document.createElement("option");
         opt.value = app.exe;
         opt.dataset.name = app.name;
-        opt.textContent = `${app.active ? "● " : ""}${app.name} (${app.exe})`;
+        opt.textContent = `${app.name} (${app.exe})${app.active ? " · 재생 중" : ""}`;
         if (selectedExe && app.exe.toLowerCase() === selectedExe.toLowerCase()) {
           opt.selected = true;
         }
@@ -91,7 +104,8 @@
       for (const dev of data.devices) {
         const opt = document.createElement("option");
         opt.value = dev.index;
-        opt.textContent = `${dev.is_default ? "★ " : ""}${dev.name} (${dev.sample_rate}Hz, ${dev.channels}ch)`;
+        const cleanName = dev.name.replace(" [Loopback]", "");
+        opt.textContent = `${cleanName} (${dev.sample_rate / 1000} kHz)${dev.is_default ? " · 기본" : ""}`;
         if (selectedIdx === dev.index) opt.selected = true;
         sel.appendChild(opt);
       }
@@ -103,11 +117,15 @@
   function renderState(s) {
     latestState = s;
     updateQrSection(s);
+
     const kbps = Math.round(s.actual_kbps || 0);
     const srKhz = (s.sample_rate / 1000).toFixed(s.sample_rate % 1000 === 0 ? 0 : 1);
     const bitStr = s.bit_depth ? `${s.bit_depth}-bit` : "16-bit";
-    $("lan-ip-pill").textContent = s.tailscale_ip ? `${s.lan_ip} · TS ${s.tailscale_ip}` : `${s.lan_ip}:${s.port}`;
-    $("format-summary").textContent = `${srKhz} kHz · ${bitStr} · ${s.codec.toUpperCase()} · ${kbps} kbps`;
+    const fmtText = `${srKhz} kHz · ${bitStr} · ${s.codec.toUpperCase()}`;
+
+    $("lan-ip-pill").textContent = s.tailscale_ip ? `${s.lan_ip} · ${s.tailscale_ip}` : `${s.lan_ip}:${s.port}`;
+    $("format-summary").textContent = fmtText;
+    $("stage-format-tag").textContent = fmtText;
     $("bitrate-badge").textContent = `${kbps} kbps`;
 
     const autoBtn = $("autostart-btn");
@@ -115,23 +133,41 @@
       const autoOn = Boolean(s.autostart);
       autoBtn.textContent = autoOn ? "자동실행 켜짐" : "자동실행 꺼짐";
       autoBtn.dataset.autostart = String(autoOn);
-      autoBtn.className = autoOn ? "btn btn-primary" : "btn btn-secondary";
+      autoBtn.classList.toggle("active", autoOn);
     }
 
+    const streamDot = $("stream-dot");
     const streamBadge = $("stream-badge");
     const toggleBtn = $("toggle-stream-btn");
     if (s.streaming) {
-      streamBadge.textContent = "● 송출 중";
-      streamBadge.className = "pill pill-live";
+      streamDot.className = "status-dot live";
+      streamBadge.textContent = "송출 중";
       toggleBtn.textContent = "일시정지";
     } else {
-      streamBadge.textContent = "❚❚ 일시정지됨";
-      streamBadge.className = "pill pill-paused";
+      streamDot.className = "status-dot paused";
+      streamBadge.textContent = "일시정지됨";
       toggleBtn.textContent = "송출 재개";
     }
     toggleBtn.dataset.streaming = String(s.streaming);
 
-    $("client-badge").textContent = `수신기 ${s.clients.length}대`;
+    const clientCount = s.clients.length;
+    $("client-badge").textContent = `수신기 ${clientCount}대`;
+
+    // Celebrate when a new receiver connects or streaming resumes!
+    if (stage) {
+      const avgLvl = Math.max(s.levels?.[0] || 0, s.levels?.[1] || 0);
+      const activePlay = Boolean(s.streaming && (avgLvl > 0.02 || s.now_playing?.playing || clientCount > 0));
+      stage.setState({
+        connected: clientCount > 0,
+        playing: activePlay,
+        level: avgLvl,
+      });
+      if (clientCount > prevClientCount || (prevStreaming === false && s.streaming === true)) {
+        stage.celebrate();
+      }
+    }
+    prevClientCount = clientCount;
+    prevStreaming = s.streaming;
 
     // Meters
     const lPct = Math.min(100, Math.round((s.levels?.[0] || 0) * 100));
@@ -140,22 +176,24 @@
     $("meter-r").style.width = `${rPct}%`;
 
     // Codec & Bitrate
-    document.querySelectorAll("#codec-group .seg-btn").forEach((btn) => {
+    document.querySelectorAll("#codec-group .choice-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.codec === s.codec);
     });
     $("bitrate-section").classList.toggle("hidden", s.codec !== "opus");
-    document.querySelectorAll("#bitrate-group .chip").forEach((btn) => {
+    document.querySelectorAll("#bitrate-group .seg-tab").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.br) === s.bitrate);
     });
 
     // Latency mode
-    document.querySelectorAll("#latency-group .seg-btn").forEach((btn) => {
+    document.querySelectorAll("#latency-group .choice-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.mode === s.latency_mode);
     });
 
     // Volume
     muted = Boolean(s.muted);
-    $("mute-btn").textContent = muted ? "🔇" : "🔊";
+    const muteBtn = $("mute-btn");
+    muteBtn.innerHTML = muted ? SVG_VOL_OFF : SVG_VOL_ON;
+    muteBtn.classList.toggle("muted", muted);
     if (!draggingVol) {
       const pct = Math.round((s.volume ?? 1) * 100);
       $("vol-slider").value = pct;
@@ -164,25 +202,28 @@
 
     // Now playing
     if (s.now_playing) {
-      $("np-title").textContent = s.now_playing.title || "제목 없음";
-      $("np-artist").textContent =
-        `${s.now_playing.artist || ""}${s.now_playing.playing ? " · 재생 중" : " · 일시정지"}`;
+      const title = s.now_playing.title || "제목 없음";
+      const artist = s.now_playing.artist || "";
+      $("np-title").textContent = title;
+      $("np-artist").textContent = `${artist}${s.now_playing.playing ? " · 재생 중" : " · 일시정지"}`;
+      $("stage-now-playing").textContent = artist ? `${title} — ${artist}` : title;
     } else {
       $("np-title").textContent = "재생 중인 미디어 없음";
-      $("np-artist").textContent = "Windows 미디어 세션 연동 대기";
+      $("np-artist").textContent = "대기 중";
+      $("stage-now-playing").textContent = clientCount > 0 ? `수신기 ${clientCount}대 연결됨 · 캐릭터를 눌러보세요` : "대기 중 · 캐릭터를 눌러보세요";
     }
 
     // Connected receivers
     const list = $("clients-list");
     if (!s.clients.length) {
-      list.innerHTML = `<p class="empty-msg">아직 연결된 수신기가 없습니다.</p>`;
+      list.innerHTML = `<p class="empty-msg">연결된 기기가 없습니다.</p>`;
     } else {
       list.innerHTML = s.clients
         .map(
           (c) => `
           <div class="client-item">
-            <span>📱 ${c.ip} (${c.id})</span>
-            <span class="mono-pill">${c.listening ? "수신 중" : "대기"}${c.rtt_ms != null ? ` · ${c.rtt_ms}ms` : ""}</span>
+            <span class="client-left"><span class="status-dot ${c.listening ? "live" : ""}"></span><span class="mono">${c.ip}</span></span>
+            <span class="meta-mono">${c.listening ? "수신 중" : "대기"}${c.rtt_ms != null ? ` · ${c.rtt_ms}ms` : ""}</span>
           </div>`
         )
         .join("");
@@ -190,7 +231,15 @@
 
     // Audio source (Process Loopback)
     const src = s.audio_source || { mode: "all", exe: null, name: null };
-    document.querySelectorAll("#source-mode-group .seg-btn").forEach((btn) => {
+    const srcLabel =
+      src.mode === "include"
+        ? `${src.name || src.exe || "앱"}만`
+        : src.mode === "exclude"
+        ? `${src.name || src.exe || "앱"} 제외`
+        : "PC 전체";
+    $("stage-source-tag").textContent = srcLabel;
+
+    document.querySelectorAll("#source-mode-group .seg-tab").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.srcmode === src.mode);
     });
     const appRow = $("app-select-row");
@@ -206,7 +255,7 @@
       }
     }
 
-    // Sync selected device if needed
+    // Sync selected device
     const sel = $("device-select");
     if (sel.options.length === 0 && s.device?.index != null) {
       loadDevices(s.device.index);
@@ -229,10 +278,10 @@
     };
   }
 
-  document.querySelectorAll("#qr-mode-group .seg-btn").forEach((btn) => {
+  document.querySelectorAll("#qr-mode-group .seg-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       qrMode = btn.dataset.qrmode;
-      document.querySelectorAll("#qr-mode-group .seg-btn").forEach((b) => {
+      document.querySelectorAll("#qr-mode-group .seg-tab").forEach((b) => {
         b.classList.toggle("active", b.dataset.qrmode === qrMode);
       });
       if (qrMode === "public" && latestState && !latestState.tunnel_enabled && latestState.tunnel_available) {
@@ -242,12 +291,11 @@
     });
   });
 
-  // Event bindings
   $("copy-url-btn").addEventListener("click", async () => {
     const val = $("receiver-url").value;
     try {
       await navigator.clipboard.writeText(val);
-      $("copy-url-btn").textContent = "복사됨!";
+      $("copy-url-btn").textContent = "복사됨";
       setTimeout(() => ($("copy-url-btn").textContent = "복사"), 1400);
     } catch {
       $("receiver-url").select();
@@ -287,10 +335,10 @@
     }
   }
 
-  document.querySelectorAll("#source-mode-group .seg-btn").forEach((btn) => {
+  document.querySelectorAll("#source-mode-group .seg-tab").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const mode = btn.dataset.srcmode;
-      document.querySelectorAll("#source-mode-group .seg-btn").forEach((b) => {
+      document.querySelectorAll("#source-mode-group .seg-tab").forEach((b) => {
         b.classList.toggle("active", b.dataset.srcmode === mode);
       });
       $("app-select-row").classList.toggle("hidden", mode === "all");
@@ -304,7 +352,7 @@
   });
 
   $("app-select")?.addEventListener("change", () => {
-    const activeBtn = document.querySelector("#source-mode-group .seg-btn.active");
+    const activeBtn = document.querySelector("#source-mode-group .seg-tab.active");
     const mode = activeBtn ? activeBtn.dataset.srcmode : "include";
     applySelectedAudioSource(mode);
   });
@@ -313,19 +361,19 @@
     loadApps(latestState?.audio_source?.exe);
   });
 
-  document.querySelectorAll("#codec-group .seg-btn").forEach((btn) => {
+  document.querySelectorAll("#codec-group .choice-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       send({ type: "settings", codec: btn.dataset.codec });
     });
   });
 
-  document.querySelectorAll("#bitrate-group .chip").forEach((btn) => {
+  document.querySelectorAll("#bitrate-group .seg-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       send({ type: "settings", codec: "opus", bitrate: Number(btn.dataset.br) });
     });
   });
 
-  document.querySelectorAll("#latency-group .seg-btn").forEach((btn) => {
+  document.querySelectorAll("#latency-group .choice-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       send({ type: "latency_mode", mode: btn.dataset.mode });
     });
@@ -350,6 +398,11 @@
     send({ type: "volume", level: Number(e.target.value) / 100 });
   });
 
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initStage);
+  } else {
+    initStage();
+  }
   loadDevices(null);
   connectWs();
 })();

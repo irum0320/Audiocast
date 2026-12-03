@@ -5,6 +5,7 @@
   const MAGIC = 0xAC;
   const PKT_OPUS = 0x01;
   const PKT_PCM = 0x02;
+  const PKT_PCM24 = 0x03;
 
   const BUFFER_TARGETS_SEC = {
     game: 0.010,
@@ -12,15 +13,22 @@
     music: 0.070,
   };
 
+  const SVG_PLAY = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="4" y="2" width="2" height="12"/><rect x="6" y="3" width="2" height="10"/><rect x="8" y="5" width="2" height="6"/><rect x="10" y="6" width="2" height="4"/><rect x="12" y="7" width="1" height="2"/></svg>`;
+  const SVG_STOP = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="3" y="3" width="10" height="10"/></svg>`;
+  const SVG_VOL_ON = `<svg width="15" height="15" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="11" y="5" width="2" height="6"/><rect x="13" y="3" width="1" height="10"/></svg>`;
+  const SVG_VOL_OFF = `<svg width="15" height="15" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="10" y="5" width="2" height="2"/><rect x="12" y="7" width="2" height="2"/><rect x="14" y="5" width="1" height="2"/><rect x="10" y="9" width="2" height="2"/><rect x="14" y="9" width="1" height="2"/></svg>`;
+
   let ws = null;
   let audioCtx = null;
   let gainNode = null;
   let mediaDest = null;
   let opusDecoder = null;
   let opusReady = false;
+  let stage = null;
 
-  let playbackEngine = "ws"; // "ws" | "http"
+  let playbackEngine = "ws";
   let listening = false;
+  let wsConnected = false;
   let latencyMode = "auto";
   let codec = "opus";
   let bitrate = 128000;
@@ -35,9 +43,19 @@
   let packetCount = 0;
   let fecCount = 0;
   let lastRttMs = null;
+  let bytesSinceRateCheck = 0;
+  let lastRateTime = performance.now();
+  let liveAudioLevel = 0;
 
   const wsAudioSink = $("ws-audio-sink");
   const httpAudio = $("http-audio");
+
+  function initStage() {
+    const canvas = $("goblin-stage");
+    if (canvas && window.GoblinPixelStage) {
+      stage = new window.GoblinPixelStage(canvas, { width: 384, height: 184 });
+    }
+  }
 
   function send(msg) {
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -85,9 +103,7 @@
       try {
         await wsAudioSink.play();
       } catch {
-        try {
-          gainNode.disconnect();
-        } catch {}
+        try { gainNode.disconnect(); } catch {}
         gainNode.connect(audioCtx.destination);
         mediaDest = null;
       }
@@ -106,6 +122,19 @@
     const len = channels[0].length;
     if (!len) return;
 
+    // Quick RMS level estimate for the goblin stage visualizer
+    let peak = 0;
+    const step = Math.max(1, Math.floor(len / 32));
+    const ch0 = channels[0];
+    for (let i = 0; i < len; i += step) {
+      const v = Math.abs(ch0[i]);
+      if (v > peak) peak = v;
+    }
+    liveAudioLevel = Math.min(1, peak * 1.4);
+    if (stage) {
+      stage.setState({ connected: wsConnected, playing: listening, level: liveAudioLevel });
+    }
+
     const buf = audioCtx.createBuffer(channels.length, len, frameRate);
     for (let ch = 0; ch < channels.length; ch++) {
       buf.copyToChannel(channels[ch], ch);
@@ -113,11 +142,7 @@
 
     const now = audioCtx.currentTime;
     const target = BUFFER_TARGETS_SEC[latencyMode] || 0.030;
-
-    // Resync smoothly on underrun or excessive drift
-    if (nextPlayTime < now - 0.005) {
-      nextPlayTime = now + target;
-    } else if (nextPlayTime - now > target + 0.08) {
+    if (nextPlayTime < now - 0.005 || nextPlayTime - now > target + 0.08) {
       nextPlayTime = now + target;
     }
 
@@ -135,12 +160,22 @@
     if (!listening || !audioCtx) return;
     if (arrayBuffer.byteLength < HEADER_SIZE) return;
 
+    bytesSinceRateCheck += arrayBuffer.byteLength;
+    const nowMs = performance.now();
+    if (nowMs - lastRateTime >= 1000) {
+      const kbps = Math.round((bytesSinceRateCheck * 8) / (nowMs - lastRateTime));
+      bytesSinceRateCheck = 0;
+      lastRateTime = nowMs;
+      $("stat-kbps").textContent = `${kbps}k`;
+      $("kbps-pill").textContent = `${kbps} kbps`;
+    }
+
     const view = new DataView(arrayBuffer);
-    const magic = view.getUint8(0);
-    if (magic !== MAGIC) return;
+    if (view.getUint8(0) !== MAGIC) return;
 
     const pktType = view.getUint8(1);
     const seq = view.getUint32(2, true);
+    const pktRate = view.getUint32(10, true) || sampleRate;
     const payloadLen = view.getUint16(14, true);
     const payloadEnd = HEADER_SIZE + payloadLen;
     if (arrayBuffer.byteLength < payloadEnd) return;
@@ -152,7 +187,6 @@
     if (pktType === PKT_OPUS) {
       if (!opusReady || !opusDecoder) return;
 
-      // In-band piggyback FEC recovery on packet gap
       if (isGap && arrayBuffer.byteLength >= payloadEnd + 3) {
         const hasFec = view.getUint8(payloadEnd);
         const fecLen = view.getUint16(payloadEnd + 1, true);
@@ -161,7 +195,7 @@
             const fecBytes = new Uint8Array(arrayBuffer, payloadEnd + 3, fecLen);
             const rec = opusDecoder.decodeFrame(fecBytes);
             if (rec?.channelData?.length) {
-              scheduleChannels(rec.channelData, rec.sampleRate || sampleRate);
+              scheduleChannels(rec.channelData, rec.sampleRate || pktRate);
               fecCount++;
             }
           } catch {}
@@ -172,7 +206,7 @@
         const opusBytes = new Uint8Array(arrayBuffer, HEADER_SIZE, payloadLen);
         const decoded = opusDecoder.decodeFrame(opusBytes);
         if (decoded?.channelData?.length) {
-          scheduleChannels(decoded.channelData, decoded.sampleRate || sampleRate);
+          scheduleChannels(decoded.channelData, decoded.sampleRate || pktRate);
         }
       } catch (e) {
         console.warn("Opus decode error", e);
@@ -187,11 +221,26 @@
         left[i] = i16[i * 2] / 32768.0;
         right[i] = i16[i * 2 + 1] / 32768.0;
       }
-      scheduleChannels([left, right], sampleRate);
+      scheduleChannels([left, right], pktRate);
+    } else if (pktType === PKT_PCM24) {
+      // 24-bit signed little-endian stereo (6 bytes per stereo frame)
+      const u8 = new Uint8Array(arrayBuffer, HEADER_SIZE, payloadLen);
+      const frames = Math.floor(payloadLen / 6);
+      const left = new Float32Array(frames);
+      const right = new Float32Array(frames);
+      for (let i = 0; i < frames; i++) {
+        const o = i * 6;
+        let l = u8[o] | (u8[o + 1] << 8) | (u8[o + 2] << 16);
+        if (l & 0x800000) l |= ~0xffffff;
+        let r = u8[o + 3] | (u8[o + 4] << 8) | (u8[o + 5] << 16);
+        if (r & 0x800000) r |= ~0xffffff;
+        left[i] = l / 8388608.0;
+        right[i] = r / 8388608.0;
+      }
+      scheduleChannels([left, right], pktRate);
     }
 
     if (packetCount % 5 === 0) {
-      $("stat-pkts").textContent = String(packetCount);
       $("stat-fec").textContent = String(fecCount);
     }
   }
@@ -201,10 +250,15 @@
     if (newBitrate) bitrate = newBitrate;
     if (playbackEngine === "http" && listening) {
       const supportsHls = Boolean(httpAudio?.canPlayType("application/vnd.apple.mpegurl"));
-      $("codec-pill").textContent = supportsHls ? "HLS AAC 256k" : "HTTP AAC 256k";
+      $("codec-pill").textContent = supportsHls ? "HLS AAC" : "HTTP AAC";
+    } else if (newCodec === "pcm24") {
+      $("codec-pill").textContent = `24-BIT ${Math.round(sampleRate / 1000)}K`;
+    } else if (newCodec === "pcm") {
+      $("codec-pill").textContent = "PCM 16-BIT";
     } else {
-      $("codec-pill").textContent = newCodec === "pcm" ? "LOSSLESS PCM" : `OPUS ${Math.round((bitrate || 128000) / 1000)}k`;
+      $("codec-pill").textContent = `OPUS ${Math.round((bitrate || 128000) / 1000)}K`;
     }
+
     document.querySelectorAll("#codec-seg .seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.codec === newCodec);
     });
@@ -223,6 +277,19 @@
     });
   }
 
+  function updateAudioSourceUi(src) {
+    if (!src) return;
+    const pill = $("source-pill");
+    if (!pill) return;
+    if (src.mode === "include") {
+      pill.textContent = `${src.name || src.exe || "앱"}만`;
+    } else if (src.mode === "exclude") {
+      pill.textContent = `${src.name || src.exe || "앱"} 제외`;
+    } else {
+      pill.textContent = "PC 전체";
+    }
+  }
+
   function updateNowPlaying(np) {
     currentNowPlaying = np || null;
     if (np) {
@@ -230,7 +297,7 @@
       $("np-artist").textContent = `${np.artist || ""}${np.playing ? " · 재생 중" : " · 일시정지"}`;
     } else {
       $("np-title").textContent = "재생 중인 미디어 없음";
-      $("np-artist").textContent = "-";
+      $("np-artist").textContent = "캐릭터를 탭해보세요";
     }
     if (listening) {
       updateMediaSession(currentNowPlaying, true);
@@ -239,7 +306,9 @@
 
   function updatePcVolume(vol, muted) {
     pcMuted = Boolean(muted);
-    $("pc-mute-btn").textContent = pcMuted ? "🔇" : "🔊";
+    const btn = $("pc-mute-btn");
+    btn.innerHTML = pcMuted ? SVG_VOL_OFF : SVG_VOL_ON;
+    btn.classList.toggle("muted", pcMuted);
     if (!draggingPcVol && vol != null) {
       const pct = Math.round(vol * 100);
       $("pc-vol").value = pct;
@@ -253,8 +322,15 @@
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
+      const wasDisconnected = !wsConnected;
+      wsConnected = true;
+      $("conn-dot").classList.add("connected");
       $("conn-status").textContent = "PC와 연결됨";
       $("listen-btn").disabled = false;
+      if (stage) {
+        stage.setState({ connected: true, playing: listening, level: liveAudioLevel });
+        if (wasDisconnected) stage.celebrate();
+      }
       if (listening && playbackEngine === "ws") {
         send({ type: "listen", enabled: true });
       }
@@ -272,10 +348,12 @@
         updateLatencyUi(msg.latency_mode || "auto");
         updatePcVolume(msg.volume, msg.muted);
         updateNowPlaying(msg.now_playing);
+        updateAudioSourceUi(msg.audio_source);
       } else if (msg.type === "pong" && msg.ts) {
         lastRttMs = Math.round(performance.now() - msg.ts);
         $("stat-rtt").textContent = `${lastRttMs}ms`;
       } else if (msg.type === "settings_updated") {
+        if (msg.sample_rate) sampleRate = msg.sample_rate;
         updateCodecUi(msg.codec, msg.bitrate);
       } else if (msg.type === "latency_mode_updated") {
         updateLatencyUi(msg.latency_mode);
@@ -283,18 +361,22 @@
         updatePcVolume(msg.volume, msg.muted);
       } else if (msg.type === "now_playing") {
         updateNowPlaying(msg.now_playing);
+      } else if (msg.type === "audio_source_updated") {
+        updateAudioSourceUi(msg.audio_source);
       }
     };
 
     ws.onclose = () => {
+      wsConnected = false;
+      $("conn-dot").classList.remove("connected");
       $("conn-status").textContent = "재연결 중...";
+      if (stage) stage.setState({ connected: false, playing: false, level: 0 });
       setTimeout(connectWs, 1500);
     };
   }
 
-  // Heartbeat RTT ping every 2s
   setInterval(() => {
-    if (ws && ws.readyState === WebSocket.OPEN) {
+    if (ws && ws.readyState === WebSocket.OPEN && !document.hidden) {
       send({ type: "ping", ts: performance.now(), rtt_ms: lastRttMs });
     }
   }, 2000);
@@ -310,6 +392,9 @@
 
   async function startListening() {
     lastSeq = null;
+    bytesSinceRateCheck = 0;
+    lastRateTime = performance.now();
+
     if (playbackEngine === "http") {
       send({ type: "listen", enabled: false });
       const supportsHls = Boolean(httpAudio.canPlayType("application/vnd.apple.mpegurl"));
@@ -325,8 +410,8 @@
       }
       listening = true;
       $("conn-status").textContent = supportsHls ? "HLS 백그라운드 스트리밍 중" : "HTTP AAC 스트리밍 중";
-      $("codec-pill").textContent = supportsHls ? "HLS AAC 256k" : "HTTP AAC 256k";
-      $("stat-buf").textContent = supportsHls ? "iOS HLS" : "HTTP";
+      $("stat-buf").textContent = supportsHls ? "HLS" : "HTTP";
+      $("kbps-pill").textContent = "256 kbps";
     } else {
       await ensureAudioStarted();
       listening = true;
@@ -334,14 +419,20 @@
       $("conn-status").textContent = "PC와 연결됨 (초저지연)";
       updateCodecUi(codec, bitrate);
     }
+
     $("listen-btn").classList.add("playing");
-    $("listen-btn").querySelector(".btn-icon").textContent = "■";
-    $("listen-label").textContent = "수신 중 (탭하여 정지)";
+    $("listen-icon").innerHTML = SVG_STOP;
+    $("listen-label").textContent = "수신 중 · 탭하여 정지";
     updateMediaSession(currentNowPlaying, true);
+    if (stage) {
+      stage.setState({ connected: wsConnected, playing: true, level: 0.35 });
+      stage.celebrate();
+    }
   }
 
   function stopListening() {
     listening = false;
+    liveAudioLevel = 0;
     send({ type: "listen", enabled: false });
     if (wsAudioSink) {
       try { wsAudioSink.pause(); } catch {}
@@ -354,11 +445,16 @@
       } catch {}
     }
     $("listen-btn").classList.remove("playing");
-    $("listen-btn").querySelector(".btn-icon").textContent = "▶";
-    $("listen-label").textContent = "탭하여 PC 오디오 듣기";
+    $("listen-icon").innerHTML = SVG_PLAY;
+    $("listen-label").textContent = "PC 오디오 듣기";
     $("stat-buf").textContent = "-";
+    $("stat-kbps").textContent = "0k";
+    $("kbps-pill").textContent = "0 kbps";
     updateCodecUi(codec, bitrate);
     updateMediaSession(currentNowPlaying, false);
+    if (stage) {
+      stage.setState({ connected: wsConnected, playing: false, level: 0 });
+    }
   }
 
   $("listen-btn").addEventListener("click", async () => {
@@ -428,5 +524,11 @@
     });
   });
 
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initStage);
+  } else {
+    initStage();
+  }
+  updatePcVolume(1.0, false);
   connectWs();
 })();
