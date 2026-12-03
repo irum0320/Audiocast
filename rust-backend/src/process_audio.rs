@@ -6,16 +6,16 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 use windows::core::{implement, w, Interface, PROPVARIANT, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, S_OK};
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, ActivateAudioInterfaceAsync, AudioSessionStateActive,
+    eRender, ActivateAudioInterfaceAsync, AudioSessionStateActive,
     IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
     IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
     IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
     AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
     AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
-    PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+    DEVICE_STATE_ACTIVE, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
     PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     WAVEFORMATEX,
 };
@@ -123,7 +123,7 @@ fn friendly_app_name(exe_name: &str) -> String {
         "tidal" => "TIDAL".to_string(),
         "applemusic" => "Apple Music".to_string(),
         "vlc" => "VLC".to_string(),
-        "kakaotalk" => "KakaoTalk".to_string(),
+        "kakaotalk" | "kakaotalkui" => "KakaoTalk".to_string(),
         _ => {
             let mut chars = stem.chars();
             match chars.next() {
@@ -228,7 +228,7 @@ pub fn find_root_pid_for_exe(exe_lower: &str) -> Option<u32> {
     None
 }
 
-/// Lists apps that currently have a Windows WASAPI audio session on the default playback device.
+/// Lists apps that currently have a Windows WASAPI audio session across active playback devices.
 pub fn enumerate_audio_apps() -> Vec<AudioAppInfo> {
     let tree = snapshot_process_tree();
     let my_pid = std::process::id();
@@ -240,58 +240,64 @@ pub fn enumerate_audio_apps() -> Vec<AudioAppInfo> {
         else {
             return Vec::new();
         };
-        let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eRender, eConsole) else {
+        let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else {
             return Vec::new();
         };
-        let Ok(mgr): Result<IAudioSessionManager2, _> = dev.Activate(CLSCTX_ALL, None) else {
-            return Vec::new();
-        };
-        let Ok(sessions) = mgr.GetSessionEnumerator() else {
-            return Vec::new();
-        };
-        let count = sessions.GetCount().unwrap_or(0);
-        for i in 0..count {
-            let Ok(ctrl) = sessions.GetSession(i) else {
+        let dev_count = collection.GetCount().unwrap_or(0);
+        for d_idx in 0..dev_count {
+            let Ok(dev) = collection.Item(d_idx) else {
                 continue;
             };
-            let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
+            let Ok(mgr): Result<IAudioSessionManager2, _> = dev.Activate(CLSCTX_ALL, None) else {
                 continue;
             };
-            if ctrl2.IsSystemSoundsSession().is_ok() {
+            let Ok(sessions) = mgr.GetSessionEnumerator() else {
                 continue;
+            };
+            let count = sessions.GetCount().unwrap_or(0);
+            for i in 0..count {
+                let Ok(ctrl) = sessions.GetSession(i) else {
+                    continue;
+                };
+                let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
+                    continue;
+                };
+                if ctrl2.IsSystemSoundsSession() == S_OK {
+                    continue;
+                }
+                let pid = ctrl2.GetProcessId().unwrap_or(0);
+                if pid == 0 || pid == my_pid {
+                    continue;
+                }
+                let exe_raw = tree
+                    .get(&pid)
+                    .map(|(_, e)| e.clone())
+                    .or_else(|| query_process_exe_name(pid))
+                    .unwrap_or_default();
+                if exe_raw.is_empty() {
+                    continue;
+                }
+                let exe_lower = exe_raw.to_ascii_lowercase();
+                if exe_lower == "myaudiocast.exe" || exe_lower == "audiodg.exe" {
+                    continue;
+                }
+                let active = ctrl.GetState().map(|s| s == AudioSessionStateActive).unwrap_or(false);
+                let root_pid = resolve_root_pid(pid, &tree);
+                by_exe
+                    .entry(exe_lower.clone())
+                    .and_modify(|e| {
+                        if active {
+                            e.active = true;
+                            e.pid = root_pid;
+                        }
+                    })
+                    .or_insert_with(|| AudioAppInfo {
+                        name: friendly_app_name(&exe_lower),
+                        exe: exe_lower,
+                        pid: root_pid,
+                        active,
+                    });
             }
-            let pid = ctrl2.GetProcessId().unwrap_or(0);
-            if pid == 0 || pid == my_pid {
-                continue;
-            }
-            let exe_raw = tree
-                .get(&pid)
-                .map(|(_, e)| e.clone())
-                .or_else(|| query_process_exe_name(pid))
-                .unwrap_or_default();
-            if exe_raw.is_empty() {
-                continue;
-            }
-            let exe_lower = exe_raw.to_ascii_lowercase();
-            if exe_lower == "myaudiocast.exe" || exe_lower == "audiodg.exe" {
-                continue;
-            }
-            let active = ctrl.GetState().map(|s| s == AudioSessionStateActive).unwrap_or(false);
-            let root_pid = resolve_root_pid(pid, &tree);
-            by_exe
-                .entry(exe_lower.clone())
-                .and_modify(|e| {
-                    if active {
-                        e.active = true;
-                        e.pid = root_pid;
-                    }
-                })
-                .or_insert_with(|| AudioAppInfo {
-                    name: friendly_app_name(&exe_lower),
-                    exe: exe_lower,
-                    pid: root_pid,
-                    active,
-                });
         }
     }
 
