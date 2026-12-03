@@ -33,7 +33,19 @@ enum PixelPalette {
     ]
 }
 
-// MARK: - Tactile Pixel Box, Animated Shimmer & Press Button Style
+// MARK: - 16-bit Korean Pixel Font (Galmuri11)
+
+enum PixelFont {
+    static func regular(_ size: CGFloat) -> Font {
+        Font.custom("Galmuri11-Regular", size: size)
+    }
+
+    static func bold(_ size: CGFloat) -> Font {
+        Font.custom("Galmuri11-Bold", size: size)
+    }
+}
+
+// MARK: - Tactile Pixel Box, Stepped Pixel-Dithered Gleam & Press Button Style
 
 struct PixelBoxModifier: ViewModifier {
     var background: Color = PixelPalette.panel
@@ -53,37 +65,64 @@ struct PixelBoxModifier: ViewModifier {
     }
 }
 
+/// Authentic 16-bit stepped checkerboard-dithered pixel sheen (NO blurry smooth gradient!)
 struct PixelShimmerModifier: ViewModifier {
     let active: Bool
-    @State private var phase: CGFloat = -1.2
 
     func body(content: Content) -> some View {
         content
             .overlay(
-                GeometryReader { geo in
+                Group {
                     if active {
-                        LinearGradient(
-                            gradient: Gradient(colors: [
-                                Color.clear,
-                                PixelPalette.white.opacity(0.24),
-                                Color.clear
-                            ]),
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: geo.size.width * 0.42)
-                        .rotationEffect(.degrees(18))
-                        .offset(x: phase * geo.size.width * 1.45)
-                        .onAppear {
-                            phase = -1.2
-                            withAnimation(.linear(duration: 2.6).repeatForever(autoreverses: false)) {
-                                phase = 1.6
+                        TimelineView(.animation(minimumInterval: 0.13, paused: !active)) { context in
+                            Canvas { ctx, size in
+                                let cycle = 2.8
+                                let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle) / cycle
+                                guard t < 0.42 else { return }
+                                // Quantize sweep into 10 crisp retro pixel steps!
+                                let stepP = floor((t / 0.42) * 10.0) / 10.0
+                                let px: Double = 3.0
+                                let bandX = floor((stepP * (size.width + 64.0) - 32.0) / px) * px
+                                let rows = Int(ceil(size.height / px))
+
+                                for row in 0..<rows {
+                                    let ry = Double(row) * px
+                                    // Crisp diagonal stair-step shift every 2 rows
+                                    let diagShift = -Double(row / 2) * px
+                                    let cx = bandX + diagShift
+
+                                    // Solid bright pixel core (3px wide x 3px tall blocks)
+                                    ctx.fill(
+                                        Path(CGRect(x: cx, y: ry, width: px * 3, height: px)),
+                                        with: .color(PixelPalette.white.opacity(0.32))
+                                    )
+                                    // Checkerboard dithered left & right pixel edges!
+                                    if row % 2 == 0 {
+                                        ctx.fill(
+                                            Path(CGRect(x: cx - px, y: ry, width: px, height: px)),
+                                            with: .color(PixelPalette.white.opacity(0.24))
+                                        )
+                                        ctx.fill(
+                                            Path(CGRect(x: cx + px * 3, y: ry, width: px, height: px)),
+                                            with: .color(PixelPalette.white.opacity(0.24))
+                                        )
+                                    } else {
+                                        ctx.fill(
+                                            Path(CGRect(x: cx - px * 2, y: ry, width: px, height: px)),
+                                            with: .color(PixelPalette.white.opacity(0.18))
+                                        )
+                                        ctx.fill(
+                                            Path(CGRect(x: cx + px * 4, y: ry, width: px, height: px)),
+                                            with: .color(PixelPalette.white.opacity(0.18))
+                                        )
+                                    }
+                                }
                             }
                         }
+                        .clipped()
+                        .allowsHitTesting(false)
                     }
                 }
-                .clipped()
-                .allowsHitTesting(false)
             )
     }
 }
@@ -799,11 +838,11 @@ struct GoblinPixelStageView: View {
             GeometryReader { geo in
                 let w = geo.size.width
                 let h = geo.size.height
-                let spriteSize: CGFloat = min(114, max(86, h * 0.43))
-                let grassFootY: CGFloat = h * 0.855
+                let spriteSize: CGFloat = min(124, max(92, h * 0.46))
+                let grassFootY: CGFloat = h * 0.90
 
                 ZStack {
-                    // 1. Uncropped Crisp Pixel Forest Background (anchored to bottom so grass & stone path ALWAYS show cleanly!)
+                    // 1. Uncropped Crisp Wuxia Moonlit Bamboo Background
                     Image("goblin_bg")
                         .interpolation(.none)
                         .resizable()
@@ -811,7 +850,7 @@ struct GoblinPixelStageView: View {
                         .frame(width: w, height: h, alignment: .bottom)
                         .clipped()
 
-                    // 2. Animated Stars, Prismatic EQ, Spirit Wisps & Magic Rings
+                    // 2. Animated Stars, Drifting Plum Petals, Prismatic EQ, Spirit Wisps & Magic Rings
                     Canvas { ctx, size in
                         let t = engine.time
 
@@ -823,6 +862,15 @@ struct GoblinPixelStageView: View {
                                 let c = tw > 0.8 ? PixelPalette.gold : PixelPalette.white
                                 ctx.fill(Path(CGRect(x: sx, y: sy, width: 2.5, height: 2.5)), with: .color(c))
                             }
+                        }
+
+                        // Drifting Wuxia plum-blossom pixel petals (매화 꽃잎)
+                        for i in 0..<9 {
+                            let fi = Double(i)
+                            let px = ((fi * 0.13 + t * (0.032 + Double(i % 3) * 0.012) + sin(t * 1.5 + fi) * 0.02).truncatingRemainder(dividingBy: 1.0) + 1.0).truncatingRemainder(dividingBy: 1.0) * size.width
+                            let py = ((fi * 0.17 + t * (0.075 + Double(i % 4) * 0.018)).truncatingRemainder(dividingBy: 0.88)) * size.height
+                            ctx.fill(Path(CGRect(x: px, y: py, width: 4, height: 2.5)), with: .color(Color(red: 0.988, green: 0.812, blue: 0.910)))
+                            ctx.fill(Path(CGRect(x: px + 2, y: py + 2, width: 2.5, height: 2.5)), with: .color(PixelPalette.pink))
                         }
 
                         // Audio-reactive prismatic pixel equalizer
@@ -926,7 +974,7 @@ struct GoblinPixelStageView: View {
                                     onPreviewFX()
                                 } label: {
                                     Text("FX")
-                                        .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                        .font(PixelFont.bold(10))
                                         .foregroundColor(PixelPalette.lavender)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3)
@@ -969,7 +1017,7 @@ struct GoblinPixelStageView: View {
 
     private func hudChip(_ text: String, tint: Color) -> some View {
         Text(text)
-            .font(.system(size: 11, weight: .bold, design: .monospaced))
+            .font(PixelFont.bold(10.5))
             .foregroundColor(tint)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)

@@ -1,3 +1,19 @@
+@font-face {
+  font-family: "Galmuri11";
+  src: url("/static/fonts/Galmuri11.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Galmuri11";
+  src: url("/static/fonts/Galmuri11-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --bg: #0e1120;
   --panel: #181d33;
@@ -15,8 +31,8 @@
   --coral: #fb7185;
   --pink: #f472b6;
   --lavender: #c4b5fd;
-  --font-ui: "Pretendard", "Malgun Gothic", "Apple SD Gothic Neo", -apple-system, sans-serif;
-  --font-mono: "Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace;
+  --font-ui: "Galmuri11", "Malgun Gothic", monospace;
+  --font-mono: "Galmuri11", "Cascadia Mono", monospace;
 }
 
 * {
@@ -33,12 +49,14 @@ html, body {
   background-size: 16px 16px;
   color: var(--text);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: 13px;
+  -webkit-font-smoothing: none;
+  font-smooth: never;
 }
 
-@keyframes pixelSheen {
-  0% { transform: translateX(-160%) skewX(-24deg); }
-  28%, 100% { transform: translateX(260%) skewX(-24deg); }
+@keyframes pixelStepSheen {
+  0% { transform: translateX(-140%); }
+  36%, 100% { transform: translateX(300%); }
 }
 
 @keyframes prismBorderGlow {
@@ -229,10 +247,13 @@ button:active:not(:disabled) {
   position: absolute;
   top: 0;
   left: 0;
-  width: 34%;
+  width: 48px;
   height: 100%;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 253, 247, 0.24) 50%, transparent 100%);
-  animation: pixelSheen 3.4s linear infinite;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' shape-rendering='crispEdges'%3E%3Crect x='5' y='0' width='4' height='3' fill='%23fffdf7' fill-opacity='0.38'/%3E%3Crect x='4' y='3' width='4' height='3' fill='%23fffdf7' fill-opacity='0.38'/%3E%3Crect x='3' y='6' width='4' height='3' fill='%23fffdf7' fill-opacity='0.38'/%3E%3Crect x='2' y='9' width='4' height='3' fill='%23fffdf7' fill-opacity='0.38'/%3E%3Crect x='3' y='0' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3Crect x='4' y='1' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3Crect x='9' y='1' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3Crect x='2' y='4' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3Crect x='8' y='4' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3Crect x='1' y='7' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3Crect x='7' y='7' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3Crect x='0' y='10' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3Crect x='6' y='10' width='1' height='1' fill='%23fffdf7' fill-opacity='0.28'/%3E%3C/svg%3E");
+  background-size: 36px 36px;
+  background-repeat: repeat-y;
+  image-rendering: pixelated;
+  animation: pixelStepSheen 2.8s steps(10, end) infinite;
   pointer-events: none;
 }
 

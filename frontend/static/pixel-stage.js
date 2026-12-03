@@ -667,6 +667,14 @@
         ny: ((i * 29 + 7) % 32 + 4) / 100,
         phase: i * 0.9,
       }));
+      // Drifting Wuxia plum-blossom petals (매화 꽃잎)
+      this.petals = Array.from({ length: 10 }, (_, i) => ({
+        nx: (i * 0.11 + 0.05) % 1,
+        ny: (i * 0.17) % 0.85,
+        speedX: 0.025 + (i % 3) * 0.012,
+        speedY: 0.065 + (i % 4) * 0.016,
+        phase: i * 1.1,
+      }));
 
       this.particles = [];
       this.rings = [];
@@ -895,6 +903,17 @@
         }
       }
 
+      // Update drifting plum-blossom petals
+      for (const pt of this.petals) {
+        pt.nx += (pt.speedX + Math.sin(this.time * 1.6 + pt.phase) * 0.014) * dt;
+        pt.ny += pt.speedY * dt;
+        if (pt.ny > 0.90) {
+          pt.ny = -0.04;
+          pt.nx = (pt.nx + 0.37) % 1;
+        }
+        if (pt.nx > 1.04) pt.nx = -0.04;
+      }
+
       for (let i = this.rings.length - 1; i >= 0; i--) {
         const ring = this.rings[i];
         ring.life += dt;
@@ -969,7 +988,7 @@
       }
 
       // 3. Horizon Audio-Reactive Pixel Equalizer (prismatic gradient bars!)
-      const grassFootY = Math.round(this.h * 0.845); // Exact top of the lush green grass path!
+      const grassFootY = Math.round(this.h * 0.905); // Exact center of the carved Wuxia stone terrace!
       const barW = 4;
       const gap = 3;
       const totalEqW = this.eqBars.length * (barW + gap) - gap;
@@ -980,7 +999,7 @@
         const segs = Math.max(1, Math.min(9, Math.round(val * 9)));
         const bx = eqStartX + i * (barW + gap);
         for (let s = 0; s < segs; s++) {
-          const by = grassFootY - 6 - s * 3;
+          const by = grassFootY - 12 - s * 3;
           ctx.fillStyle =
             s >= 7
               ? PALETTE.pink
@@ -991,6 +1010,16 @@
               : "rgba(94,234,212,0.55)";
           ctx.fillRect(bx, by, barW, 2);
         }
+      }
+
+      // 3.5 Drifting Wuxia plum-blossom pixel petals
+      for (const pt of this.petals) {
+        const px = Math.round(pt.nx * this.w);
+        const py = Math.round(pt.ny * this.h);
+        ctx.fillStyle = "#FBCFE8";
+        ctx.fillRect(px, py, 2, 1);
+        ctx.fillStyle = "#F472B6";
+        ctx.fillRect(px + 1, py + 1, 1, 1);
       }
 
       // 4. Floating spirit wisps (도깨비불)
@@ -1035,7 +1064,7 @@
       }
 
       const sprite = this.images[spriteKey] || this.images.idle;
-      const drawSize = 78;
+      const drawSize = 86;
       const cx = Math.round(this.charNormX * this.w);
 
       // Soft pixel shadow under boots

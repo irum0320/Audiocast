@@ -133,7 +133,7 @@ struct ContentView: View {
                         .fill(statusDotColor)
                         .frame(width: 9, height: 9)
                     Text(headerStatusTitle)
-                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .font(PixelFont.bold(11.5))
                         .foregroundColor(PixelPalette.text)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -224,11 +224,11 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(primaryTitle)
-                            .font(.system(size: 16, weight: .bold))
+                            .font(PixelFont.bold(15))
                             .foregroundColor(PixelPalette.text)
                             .lineLimit(1)
                         Text(primarySubtitle)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(PixelFont.regular(11.5))
                             .foregroundColor(PixelPalette.textMuted)
                             .lineLimit(1)
                     }
@@ -251,9 +251,9 @@ struct ContentView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: client.isListening ? "stop.fill" : "play.fill")
-                                .font(.system(size: 13, weight: .bold))
+                                .font(PixelFont.bold(12))
                             Text(client.isListening ? "수신 중지" : "듣기 시작")
-                                .font(.system(size: 13.5, weight: .bold))
+                                .font(PixelFont.bold(12.5))
                                 .lineLimit(1)
                         }
                         .foregroundColor(client.isListening ? PixelPalette.coral : PixelPalette.mint)
@@ -296,7 +296,7 @@ struct ContentView: View {
                     .tint(PixelPalette.gold)
 
                     Text("\(Int(client.pcVolume * 100))%")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .font(PixelFont.bold(11))
                         .foregroundColor(PixelPalette.textMuted)
                         .frame(width: 40, alignment: .trailing)
                 }
@@ -325,7 +325,7 @@ struct ContentView: View {
                         Text("탭하여 앱 격리 · Hi-Res 24-bit · 블루투스 설정 열기")
                     }
                 }
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .font(PixelFont.regular(10.5))
                 .foregroundColor(client.isListening ? PixelPalette.mint : PixelPalette.textDim)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
@@ -360,7 +360,7 @@ struct ContentView: View {
                         Image(systemName: "qrcode.viewfinder")
                             .font(.system(size: 17, weight: .bold))
                         Text("PC 대시보드 QR 스캔으로 바로 연결")
-                            .font(.system(size: 14.5, weight: .bold))
+                            .font(PixelFont.bold(13.5))
                     }
                     .foregroundColor(PixelPalette.mint)
                     .frame(maxWidth: .infinity)
@@ -385,7 +385,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("PC 연결 경로")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(PixelFont.bold(12))
                     .foregroundColor(PixelPalette.textMuted)
                 Spacer()
                 Button {
@@ -393,7 +393,7 @@ struct ContentView: View {
                     bonjour.refresh()
                 } label: {
                     Label("주변 검색", systemImage: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .bold))
+                        .font(PixelFont.bold(11))
                         .foregroundColor(PixelPalette.gold)
                 }
             }
@@ -412,15 +412,15 @@ struct ContentView: View {
                                     .foregroundColor(PixelPalette.mint)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(pc.name)
-                                        .font(.system(size: 13.5, weight: .bold))
+                                        .font(PixelFont.bold(12.5))
                                         .foregroundColor(PixelPalette.text)
                                     Text("\(pc.host):\(pc.port)")
-                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .font(PixelFont.regular(10.5))
                                         .foregroundColor(PixelPalette.textMuted)
                                 }
                                 Spacer()
                                 Text("연결")
-                                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                    .font(PixelFont.bold(11))
                                     .foregroundColor(PixelPalette.mint)
                             }
                             .padding(.horizontal, 10)
@@ -474,7 +474,7 @@ struct ContentView: View {
                     }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                    .font(.system(size: 13, design: .monospaced))
+                    .font(PixelFont.regular(12))
                     .foregroundColor(PixelPalette.text)
                     .padding(.horizontal, 10)
                     .frame(height: 40)
@@ -484,7 +484,7 @@ struct ContentView: View {
                 if !isUrlHost {
                     TextField("포트", text: $portInput)
                         .keyboardType(.numberPad)
-                        .font(.system(size: 13, design: .monospaced))
+                        .font(PixelFont.regular(12))
                         .foregroundColor(PixelPalette.text)
                         .multilineTextAlignment(.center)
                         .frame(width: 62, height: 40)
@@ -498,7 +498,7 @@ struct ContentView: View {
                     if closeSheetOnConnect { showConnectionSheet = false }
                 } label: {
                     Text("연결")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(PixelFont.bold(12))
                         .foregroundColor(PixelPalette.gold)
                         .padding(.horizontal, 14)
                         .frame(height: 40)
@@ -528,7 +528,7 @@ struct ContentView: View {
                                 showConnectionSheet = false
                             } label: {
                                 Text("현재 PC 연결 해제")
-                                    .font(.system(size: 14, weight: .bold))
+                                    .font(PixelFont.bold(13))
                                     .foregroundColor(PixelPalette.coral)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 44)
@@ -582,7 +582,7 @@ struct ContentView: View {
                         client.setLatencyMode(mode)
                     } label: {
                         Text(mode.title)
-                            .font(.system(size: 12.5, weight: .bold))
+                            .font(PixelFont.bold(11.5))
                             .foregroundColor(isSelected ? PixelPalette.gold : PixelPalette.textMuted)
                             .frame(maxWidth: .infinity)
                             .frame(height: 34)
@@ -598,7 +598,7 @@ struct ContentView: View {
             }
 
             Text(client.latencyMode.subtitle)
-                .font(.system(size: 11.5))
+                .font(PixelFont.regular(10.5))
                 .foregroundColor(PixelPalette.textDim)
                 .lineLimit(1)
         }
@@ -612,7 +612,7 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundColor(PixelPalette.gold)
             Text("제어센터에서 공간 음향을 끄면 블루투스 지연이 ~100ms 줄어듭니다.")
-                .font(.system(size: 11.5))
+                .font(PixelFont.regular(10.5))
                 .foregroundColor(PixelPalette.text)
                 .lineLimit(2)
         }
@@ -628,7 +628,7 @@ struct ContentView: View {
             if closeSheet { showConnectionSheet = false }
         } label: {
             Label(title, systemImage: symbol)
-                .font(.system(size: 12, weight: .bold))
+                .font(PixelFont.bold(11.5))
                 .lineLimit(1)
                 .foregroundColor(isSelected ? PixelPalette.mint : PixelPalette.text)
                 .frame(maxWidth: .infinity)

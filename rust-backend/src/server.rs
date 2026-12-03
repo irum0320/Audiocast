@@ -576,6 +576,8 @@ fn embedded_asset(rel_path: &str) -> Option<&'static [u8]> {
         "static/pixel/char_walk.png" => Some(include_bytes!("../../frontend/static/pixel/char_walk.png")),
         "static/pixel/char_dance.png" => Some(include_bytes!("../../frontend/static/pixel/char_dance.png")),
         "static/pixel/char_cheer.png" => Some(include_bytes!("../../frontend/static/pixel/char_cheer.png")),
+        "static/fonts/Galmuri11.woff2" => Some(include_bytes!("../../frontend/static/fonts/Galmuri11.woff2")),
+        "static/fonts/Galmuri11-Bold.woff2" => Some(include_bytes!("../../frontend/static/fonts/Galmuri11-Bold.woff2")),
         "static/opus-decoder.min.js" => Some(include_bytes!("../../frontend/static/opus-decoder.min.js")),
         _ => None,
     }
@@ -624,6 +626,8 @@ async fn handle_static(
         "image/svg+xml"
     } else if clean.ends_with(".png") {
         "image/png"
+    } else if clean.ends_with(".woff2") {
+        "font/woff2"
     } else if clean.ends_with(".json") {
         "application/json"
     } else {
