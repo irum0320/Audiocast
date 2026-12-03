@@ -20,6 +20,7 @@ enum PixelPalette {
     static let mintBg = Color(red: 0.078, green: 0.224, blue: 0.231)     // #14393B
     static let cyan = Color(red: 0.220, green: 0.741, blue: 0.973)       // #38BDF8
     static let gold = Color(red: 0.984, green: 0.749, blue: 0.141)       // #FBBF24
+    static let goldBright = Color(red: 0.996, green: 0.941, blue: 0.541) // #FEF08A
     static let goldBg = Color(red: 0.200, green: 0.153, blue: 0.078)     // #332714
     static let coral = Color(red: 0.984, green: 0.443, blue: 0.522)      // #FB7185
     static let coralBg = Color(red: 0.239, green: 0.094, blue: 0.145)    // #3D1825
