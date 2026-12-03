@@ -24,7 +24,7 @@ use uuid::Uuid;
 use crate::audio::AudioEngine;
 use crate::media::{MediaController, NowPlayingInfo};
 use crate::network::{generate_qr_svg, get_tailscale_ip, PublicTunnel};
-use crate::protocol::{TARGET_CHANNELS, TARGET_SAMPLE_RATE, UDP_ACK, UDP_HELLO};
+use crate::protocol::{TARGET_CHANNELS, UDP_ACK, UDP_HELLO};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ReceiverTransport {
@@ -221,7 +221,8 @@ impl AppState {
             "tunnel_enabled": self.tunnel.is_enabled(),
             "tunnel_status": self.tunnel.status(),
             "tunnel_available": PublicTunnel::is_available(),
-            "sample_rate": TARGET_SAMPLE_RATE,
+            "sample_rate": self.audio.stream_sample_rate(),
+            "bit_depth": self.audio.codec().bit_depth(),
             "channels": TARGET_CHANNELS,
             "codec": self.audio.codec().as_str(),
             "bitrate": self.audio.bitrate(),
@@ -275,6 +276,8 @@ impl AppState {
                     "type": "settings_updated",
                     "codec": self.audio.codec().as_str(),
                     "bitrate": self.audio.bitrate(),
+                    "sample_rate": self.audio.stream_sample_rate(),
+                    "bit_depth": self.audio.codec().bit_depth(),
                     "frame_ms": self.audio.frame_ms(),
                 }));
             }
@@ -740,7 +743,7 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
     let cid = Uuid::new_v4().simple().to_string()[..8].to_string();
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(32);
-    let (audio_tx, mut audio_rx) = mpsc::channel::<Message>(128);
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Message>(256);
 
     {
         state.receivers.lock().insert(
@@ -767,7 +770,8 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
         "public_base_url": state.tunnel.base_url(),
         "port": state.port,
         "udp_port": state.udp_port,
-        "sample_rate": TARGET_SAMPLE_RATE,
+        "sample_rate": state.audio.stream_sample_rate(),
+        "bit_depth": state.audio.codec().bit_depth(),
         "channels": TARGET_CHANNELS,
         "codec": state.audio.codec().as_str(),
         "bitrate": state.audio.bitrate(),

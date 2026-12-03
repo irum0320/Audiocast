@@ -73,8 +73,10 @@
     latestState = s;
     updateQrSection(s);
     const kbps = Math.round(s.actual_kbps || 0);
+    const srKhz = (s.sample_rate / 1000).toFixed(s.sample_rate % 1000 === 0 ? 0 : 1);
+    const bitStr = s.bit_depth ? `${s.bit_depth}-bit` : "16-bit";
     $("lan-ip-pill").textContent = s.tailscale_ip ? `${s.lan_ip} · TS ${s.tailscale_ip}` : `${s.lan_ip}:${s.port}`;
-    $("format-summary").textContent = `${s.sample_rate / 1000} kHz · ${s.frame_ms}ms · ${s.codec.toUpperCase()} · ${kbps} kbps`;
+    $("format-summary").textContent = `${srKhz} kHz · ${bitStr} · ${s.codec.toUpperCase()} · ${kbps} kbps`;
     $("bitrate-badge").textContent = `${kbps} kbps`;
 
     const autoBtn = $("autostart-btn");

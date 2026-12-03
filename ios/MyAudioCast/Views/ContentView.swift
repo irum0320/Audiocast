@@ -68,9 +68,6 @@ struct ContentView: View {
             .navigationTitle("AudioCast")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    statusPill
-                }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button {
                         showScanner = true
@@ -269,10 +266,14 @@ struct ContentView: View {
             return artist
         }
         if client.isListening {
+            let srKhz = client.streamSampleRate % 1000 == 0
+                ? "\(client.streamSampleRate / 1000)kHz"
+                : String(format: "%.1fkHz", Double(client.streamSampleRate) / 1000.0)
+            let fmtLabel = client.codec == .pcm24 ? "24-bit · \(srKhz)" : client.codec.displayName
             if !client.routeName.isEmpty {
-                return "\(client.routeName) · \(client.codec.displayName)"
+                return "\(client.routeName) · \(fmtLabel)"
             }
-            return "실시간 스트리밍 중 · \(client.codec.displayName)"
+            return "실시간 스트리밍 · \(fmtLabel)"
         }
         return client.statusText
     }
@@ -355,10 +356,11 @@ struct ContentView: View {
 
     private var connectionSection: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("PC 연결")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.secondary)
+                statusPill
                 Spacer()
                 if client.isConnected {
                     Button(showConnectionEditor ? "접기" : "변경") {

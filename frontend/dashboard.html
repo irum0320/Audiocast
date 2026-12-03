@@ -99,14 +99,18 @@
             <h2>오디오 품질 &amp; 코덱</h2>
             <span id="format-summary" class="mono-pill">48 kHz · Stereo</span>
           </div>
-          <div class="seg-group" id="codec-group">
+          <div class="seg-group three" id="codec-group">
             <button class="seg-btn active" data-codec="opus">
               <strong>Opus</strong>
-              <span>저지연 압축 + 패킷복구(FEC)</span>
+              <span>저지연 · 외부망 추천</span>
             </button>
             <button class="seg-btn" data-codec="pcm">
-              <strong>PCM 무손실</strong>
-              <span>48kHz / 16-bit 비압축</span>
+              <strong>PCM 16-bit</strong>
+              <span>48kHz 무손실 (1.5M)</span>
+            </button>
+            <button class="seg-btn" data-codec="pcm24">
+              <strong>Hi-Res 24-bit</strong>
+              <span>원본 kHz (USB DAC)</span>
             </button>
           </div>
 

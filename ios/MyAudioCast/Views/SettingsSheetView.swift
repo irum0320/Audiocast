@@ -32,11 +32,7 @@ struct SettingsSheetView: View {
                 } header: {
                     Text("음질")
                 } footer: {
-                    Text(client.codec == .opus
-                         ? "Opus는 적은 데이터로 저지연·패킷 손실 복구(FEC)를 지원합니다."
-                         : (client.isExternalNetwork
-                            ? "외부 5G·Tailscale 환경에서는 무손실 PCM(1.5Mbps) 대신 Opus 128~192kbps를 사용하면 끊김이 크게 줄어듭니다."
-                            : "무손실 PCM은 48kHz 스테레오 원음을 그대로 전송하며 대역폭을 더 사용합니다."))
+                    Text(codecFooterText)
                 }
 
                 Section {
@@ -104,6 +100,8 @@ struct SettingsSheetView: View {
 
                 if client.isListening {
                     Section("실시간 진단") {
+                        metricRow(title: "전송 포맷", value: streamFormatDescription)
+                        metricRow(title: "출력 샘플레이트", value: hardwareRateDescription)
                         metricRow(title: "실시간 수신 비트레이트", value: "\(client.receivedKbps) kbps")
                         metricRow(title: "왕복 지연 (RTT)", value: client.rttMs.map { "\($0) ms" } ?? "-")
                         metricRow(title: "앱 지터 버퍼", value: "\(client.bufferedMs) ms")
@@ -125,6 +123,38 @@ struct SettingsSheetView: View {
                 }
             }
         }
+    }
+
+    private var codecFooterText: String {
+        switch client.codec {
+        case .opus:
+            return "Opus는 적은 데이터로 저지연·패킷 손실 복구(FEC)를 지원합니다."
+        case .pcm:
+            return client.isExternalNetwork
+                ? "외부 5G·Tailscale 환경에서는 무손실 PCM(1.5Mbps) 대신 Opus 128~192kbps를 권장합니다."
+                : "48kHz / 16-bit 스테레오 원음을 압축 없이 그대로 전송합니다."
+        case .pcm24:
+            return client.isExternalNetwork
+                ? "Hi-Res 24-bit(최대 9.2Mbps)는 집 Wi-Fi + USB DAC 환경 전용입니다. 외부망에서는 Opus를 권장합니다."
+                : "PC 사운드 장치의 원본 샘플레이트(최대 192kHz)를 24-bit 무손실로 전송합니다. USB DAC 연결 시 iOS가 네이티브 샘플레이트로 출력합니다."
+        }
+    }
+
+    private func formatKhz(_ hz: Int) -> String {
+        hz % 1000 == 0 ? "\(hz / 1000) kHz" : String(format: "%.1f kHz", Double(hz) / 1000.0)
+    }
+
+    private var streamFormatDescription: String {
+        switch client.codec {
+        case .opus: return "Opus · \(formatKhz(client.streamSampleRate))"
+        case .pcm: return "16-bit PCM · \(formatKhz(client.streamSampleRate))"
+        case .pcm24: return "24-bit Hi-Res · \(formatKhz(client.streamSampleRate))"
+        }
+    }
+
+    private var hardwareRateDescription: String {
+        let rate = formatKhz(client.hardwareSampleRate)
+        return client.isUsbAudioOutput ? "\(rate) (USB DAC)" : rate
     }
 
     private var activeTransportDescription: String {

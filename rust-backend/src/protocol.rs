@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub const MAGIC: u8 = 0xAC;
 pub const PKT_OPUS: u8 = 0x01;
 pub const PKT_PCM: u8 = 0x02;
+pub const PKT_PCM24: u8 = 0x03;
 pub const UDP_HELLO: u8 = 0xAD;
 pub const UDP_ACK: u8 = 0xAE;
 
@@ -20,6 +21,7 @@ pub const MAX_BITRATE: i32 = 510_000;
 pub enum Codec {
     Opus,
     Pcm,
+    Pcm24,
 }
 
 impl Codec {
@@ -27,6 +29,14 @@ impl Codec {
         match self {
             Codec::Opus => "opus",
             Codec::Pcm => "pcm",
+            Codec::Pcm24 => "pcm24",
+        }
+    }
+
+    pub fn bit_depth(&self) -> u16 {
+        match self {
+            Codec::Pcm24 => 24,
+            _ => 16,
         }
     }
 
@@ -34,6 +44,7 @@ impl Codec {
         match s.trim().to_ascii_lowercase().as_str() {
             "opus" => Some(Codec::Opus),
             "pcm" => Some(Codec::Pcm),
+            "pcm24" | "hires" => Some(Codec::Pcm24),
             _ => None,
         }
     }
@@ -139,6 +150,21 @@ pub fn pack_pcm_packet(seq: u32, timestamp_us: u64, pcm_i16le: &[u8]) -> Vec<u8>
     out
 }
 
+/// Packs a Hi-Res 24-bit signed LE stereo PCM chunk with a 4-byte LE sample_rate sub-header.
+pub fn pack_pcm24_packet(
+    seq: u32,
+    timestamp_us: u64,
+    sample_rate: u32,
+    pcm_i24le: &[u8],
+) -> Vec<u8> {
+    let payload_len = (4 + pcm_i24le.len()) as u16;
+    let mut out = Vec::with_capacity(HEADER_SIZE + payload_len as usize);
+    write_header(&mut out, PKT_PCM24, seq, timestamp_us, payload_len);
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(pcm_i24le);
+    out
+}
+
 pub fn unpack_audio_packet(data: &[u8]) -> Result<DecodedPacket, String> {
     if data.len() < HEADER_SIZE {
         return Err(format!("Packet too short ({} < {})", data.len(), HEADER_SIZE));
@@ -221,5 +247,17 @@ mod tests {
         assert_eq!(decoded.seq, 99);
         assert_eq!(decoded.payload, pcm);
         assert_eq!(decoded.fec_payload, None);
+    }
+
+    #[test]
+    fn pcm24_hires_packet_roundtrip() {
+        let pcm24 = vec![0x01u8, 0x02, 0x03, 0xFF, 0xFF, 0x7F];
+        let pkt = pack_pcm24_packet(120, 7777, 192_000, &pcm24);
+        let decoded = unpack_audio_packet(&pkt).unwrap();
+        assert_eq!(decoded.pkt_type, PKT_PCM24);
+        assert_eq!(decoded.seq, 120);
+        let sr = u32::from_le_bytes(decoded.payload[0..4].try_into().unwrap());
+        assert_eq!(sr, 192_000);
+        assert_eq!(&decoded.payload[4..], pcm24.as_slice());
     }
 }

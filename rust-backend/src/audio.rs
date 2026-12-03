@@ -30,8 +30,8 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use crate::hls::{AacStreamEncoder, LiveHlsMuxer};
 use crate::media::ComGuard;
 use crate::protocol::{
-    clamp_bitrate, pack_opus_packet, pack_pcm_packet, Codec, LatencyMode, TARGET_CHANNELS,
-    TARGET_SAMPLE_RATE,
+    clamp_bitrate, pack_opus_packet, pack_pcm24_packet, pack_pcm_packet, Codec, LatencyMode,
+    TARGET_CHANNELS, TARGET_SAMPLE_RATE,
 };
 
 const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
@@ -57,6 +57,7 @@ struct EngineConfig {
     device_index: Option<usize>,
     active_device_index: usize,
     active_device_name: String,
+    active_sample_rate: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -111,7 +112,7 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new() -> Arc<Self> {
-        let (wire_tx, _) = broadcast::channel(256);
+        let (wire_tx, _) = broadcast::channel(512);
         let (aac_tx, _) = broadcast::channel(128);
         Arc::new(Self {
             config: Arc::new(Mutex::new(EngineConfig {
@@ -121,6 +122,7 @@ impl AudioEngine {
                 device_index: None,
                 active_device_index: 0,
                 active_device_name: "No Device".to_string(),
+                active_sample_rate: TARGET_SAMPLE_RATE,
             })),
             config_version: Arc::new(AtomicU64::new(1)),
             device_switch_version: Arc::new(AtomicU64::new(1)),
@@ -158,6 +160,15 @@ impl AudioEngine {
 
     pub fn frame_ms(&self) -> u32 {
         self.config.lock().latency_mode.frame_ms()
+    }
+
+    pub fn stream_sample_rate(&self) -> u32 {
+        let cfg = self.config.lock();
+        if cfg.codec == Codec::Pcm24 {
+            cfg.active_sample_rate.clamp(44_100, 192_000)
+        } else {
+            TARGET_SAMPLE_RATE
+        }
     }
 
     pub fn streaming(&self) -> bool {
@@ -691,6 +702,7 @@ fn capture_worker(
             let mut guard = config.lock();
             guard.active_device_index = lb.index;
             guard.active_device_name = lb.name.clone();
+            guard.active_sample_rate = lb.format.sample_rate;
             Some(lb)
         }
         Err(e) => {
@@ -723,9 +735,18 @@ fn capture_worker(
             last_cfg_ver = ver;
             let new_cfg = config.lock().clone();
             if new_cfg.codec != cur_cfg.codec || new_cfg.latency_mode != cur_cfg.latency_mode {
-                // Reset Opus encoder state cleanly when switching codec or frame size (matches AudioCast parity)
+                // Reset Opus encoder and ring cleanly when switching codec/Hi-Res or frame size
                 opus_enc = new_opus_encoder(new_cfg.bitrate);
                 prev_opus_payload = None;
+                if new_cfg.codec != cur_cfg.codec {
+                    ring.clear();
+                    resampler = LinearResampler::new(
+                        loopback
+                            .as_ref()
+                            .map(|l| l.format.sample_rate)
+                            .unwrap_or(TARGET_SAMPLE_RATE),
+                    );
+                }
             } else if new_cfg.bitrate != cur_cfg.bitrate {
                 opus_enc.bitrate_bps = clamp_bitrate(new_cfg.bitrate);
                 prev_opus_payload = None;
@@ -774,14 +795,25 @@ fn capture_worker(
                     let mut guard = config.lock();
                     guard.active_device_index = lb.index;
                     guard.active_device_name = lb.name.clone();
+                    guard.active_sample_rate = lb.format.sample_rate;
                     loopback = Some(lb);
                 }
                 Err(e) => warn!("Loopback open/reopen failed: {e}"),
             }
         }
 
+        let is_hires = cur_cfg.codec == Codec::Pcm24;
+        let native_sr = loopback
+            .as_ref()
+            .map(|l| l.format.sample_rate)
+            .unwrap_or(TARGET_SAMPLE_RATE);
+        let stream_sr = if is_hires {
+            native_sr.clamp(44_100, 192_000)
+        } else {
+            TARGET_SAMPLE_RATE
+        };
         let frame_ms = cur_cfg.latency_mode.frame_ms();
-        let frame_samples = ((TARGET_SAMPLE_RATE * frame_ms) / 1000) as usize;
+        let frame_samples = ((stream_sr * frame_ms) / 1000).max(64) as usize;
         let frame_floats = frame_samples * 2;
 
         let mut device_invalidated = false;
@@ -820,7 +852,11 @@ fn capture_worker(
                     if num_frames > 0 {
                         if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data_ptr.is_null() {
                             let silent = vec![0.0f32; num_frames as usize * 2];
-                            resampler.push(&silent, &mut ring);
+                            if is_hires {
+                                ring.extend(silent);
+                            } else {
+                                resampler.push(&silent, &mut ring);
+                            }
                         } else {
                             let byte_len = num_frames as usize
                                 * lb.format.channels as usize
@@ -828,7 +864,12 @@ fn capture_worker(
                             let raw_slice = std::slice::from_raw_parts(data_ptr, byte_len);
                             let stereo =
                                 convert_to_stereo_f32(raw_slice, num_frames as usize, lb.format);
-                            resampler.push(&stereo, &mut ring);
+                            if is_hires {
+                                // Bypass resampling in Hi-Res 24-bit mode to preserve native WASAPI sample rate
+                                ring.extend(stereo);
+                            } else {
+                                resampler.push(&stereo, &mut ring);
+                            }
                         }
                     }
                     let _ = lb.capture.ReleaseBuffer(num_frames);
@@ -849,8 +890,8 @@ fn capture_worker(
             continue;
         }
 
-        // Trim stale backlog above 15ms (or 2x frame) so latency never accumulates
-        let max_keep_floats = (frame_floats * 2).max((TARGET_SAMPLE_RATE as usize * 15 / 1000) * 2);
+        // Trim stale backlog above 25ms (or 2x frame) so latency never accumulates
+        let max_keep_floats = (frame_floats * 2).max((stream_sr as usize * 25 / 1000) * 2);
         if ring.len() > max_keep_floats {
             let drop_floats = (ring.len() - max_keep_floats) & !1;
             ring.drain(..drop_floats);
@@ -871,6 +912,7 @@ fn capture_worker(
             emit_encoded_frame(
                 &frame,
                 frame_samples,
+                stream_sr,
                 cur_cfg.codec,
                 &mut opus_enc,
                 &mut opus_out_buf,
@@ -900,6 +942,7 @@ fn capture_worker(
             emit_encoded_frame(
                 &frame,
                 frame_samples,
+                stream_sr,
                 cur_cfg.codec,
                 &mut opus_enc,
                 &mut opus_out_buf,
@@ -938,6 +981,7 @@ fn capture_worker(
 fn emit_encoded_frame(
     frame: &[f32],
     frame_samples: usize,
+    stream_sr: u32,
     codec: Codec,
     opus_enc: &mut OpusEncoder,
     opus_out_buf: &mut [u8],
@@ -963,6 +1007,22 @@ fn emit_encoded_frame(
         let ts_us = start_instant.elapsed().as_micros() as u64;
 
         match codec {
+            Codec::Pcm24 => {
+                // Chunk Hi-Res 24-bit stereo into <= 200 frames (1200B + 4B + 16B = 1220B <= 1280B MTU)
+                for sub in frame.chunks(400) {
+                    *seq = seq.wrapping_add(1);
+                    let mut pcm24 = Vec::with_capacity(sub.len() * 3);
+                    for &s in sub {
+                        let sample =
+                            (s * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
+                        let b = sample.to_le_bytes();
+                        pcm24.extend_from_slice(&b[0..3]);
+                    }
+                    let wire = pack_pcm24_packet(*seq, ts_us, stream_sr, &pcm24);
+                    tx_bytes_window.fetch_add(wire.len() as u64, Ordering::Relaxed);
+                    let _ = wire_tx.send(Bytes::from(wire));
+                }
+            }
             Codec::Pcm => {
                 // Chunk PCM into <= 240 stereo samples (960B + 16B = 976B <= 1280B Tailscale/5G MTU)
                 for sub in frame.chunks(480) {
@@ -997,21 +1057,24 @@ fn emit_encoded_frame(
         }
     }
 
-    if aac_tx.receiver_count() > 0 {
-        if aac_enc.is_none() {
-            *aac_enc = AacStreamEncoder::new().ok();
-        }
-        if let Some(enc) = aac_enc.as_mut() {
-            for chunk in enc.push_stereo_f32(frame) {
-                let _ = aac_tx.send(Bytes::from(chunk));
+    // Feed 48kHz AAC/HLS web receivers only when frame is 48kHz
+    if stream_sr == TARGET_SAMPLE_RATE {
+        if aac_tx.receiver_count() > 0 {
+            if aac_enc.is_none() {
+                *aac_enc = AacStreamEncoder::new().ok();
             }
+            if let Some(enc) = aac_enc.as_mut() {
+                for chunk in enc.push_stereo_f32(frame) {
+                    let _ = aac_tx.send(Bytes::from(chunk));
+                }
+            }
+        } else if aac_enc.is_some() {
+            *aac_enc = None;
         }
-    } else if aac_enc.is_some() {
-        *aac_enc = None;
-    }
 
-    if hls.is_active() {
-        hls.push_pcm(frame);
+        if hls.is_active() {
+            hls.push_pcm(frame);
+        }
     }
 }
 

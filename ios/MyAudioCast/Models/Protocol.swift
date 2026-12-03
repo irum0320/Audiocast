@@ -3,20 +3,23 @@ import Foundation
 enum AudioCodec: String, CaseIterable, Identifiable, Sendable {
     case opus
     case pcm
+    case pcm24
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .opus: return "Opus"
-        case .pcm: return "무손실 PCM"
+        case .pcm: return "PCM 16-bit"
+        case .pcm24: return "Hi-Res 24-bit"
         }
     }
 
     var detailName: String {
         switch self {
         case .opus: return "Opus (저지연 · 패킷 복구)"
-        case .pcm: return "PCM 무손실 (원음)"
+        case .pcm: return "PCM 16-bit 무손실 (48kHz)"
+        case .pcm24: return "Hi-Res 24-bit 무손실 (USB DAC · 최대 192kHz)"
         }
     }
 }
@@ -178,11 +181,13 @@ struct AudioPacket: Sendable {
     static let magicByte: UInt8 = 0xAC
     static let typeOpus: UInt8 = 0x01
     static let typePCM: UInt8 = 0x02
+    static let typePCM24: UInt8 = 0x03
     static let headerSize = 16
 
     let pktType: UInt8
     let seq: UInt32
     let timestampUs: UInt64
+    let sampleRate: Int?
     let payload: Data
     let fecPayload: Data?
 
@@ -200,7 +205,16 @@ struct AudioPacket: Sendable {
             let payloadEnd = headerSize + payloadLen
             guard data.count >= payloadEnd else { return nil }
 
-            let payload = data.subdata(in: headerSize..<payloadEnd)
+            var parsedSampleRate: Int? = nil
+            let payload: Data
+            if pktType == typePCM24 {
+                guard payloadLen >= 4 else { return nil }
+                parsedSampleRate = Int(readUInt32LE(base, offset: headerSize))
+                payload = data.subdata(in: (headerSize + 4)..<payloadEnd)
+            } else {
+                payload = data.subdata(in: headerSize..<payloadEnd)
+            }
+
             var fecPayload: Data? = nil
             if pktType == typeOpus, data.count >= payloadEnd + 3 {
                 let hasFec = base[payloadEnd]
@@ -214,6 +228,7 @@ struct AudioPacket: Sendable {
                 pktType: pktType,
                 seq: seq,
                 timestampUs: timestampUs,
+                sampleRate: parsedSampleRate,
                 payload: payload,
                 fecPayload: fecPayload
             )

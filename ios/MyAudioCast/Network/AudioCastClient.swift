@@ -180,7 +180,10 @@ final class AudioCastClient: ObservableObject {
     @Published var rttMs: Int?
     @Published var bufferedMs: Int = 0
     @Published var outputLatencyMs: Int = 0
+    @Published var streamSampleRate: Int = 48_000
+    @Published var hardwareSampleRate: Int = 48_000
     @Published var isBluetoothOutput: Bool = false
+    @Published var isUsbAudioOutput: Bool = false
     @Published var isSpatialAudioActive: Bool = false
     @Published var btPortLabel: String = ""
     @Published var routeName: String = ""
@@ -517,6 +520,7 @@ final class AudioCastClient: ObservableObject {
 
         player.start(
             frameMs: frameMs,
+            sampleRate: Double(streamSampleRate),
             latencyMode: latencyMode,
             btProfile: btProfile,
             mixWithOthers: mixWithOthers,
@@ -805,7 +809,10 @@ final class AudioCastClient: ObservableObject {
         underrunCount = snap.underrunCount
         receivedKbps = snap.receivedKbps
         outputLatencyMs = snap.outputLatencyMs
+        streamSampleRate = snap.streamSampleRate
+        hardwareSampleRate = snap.hardwareSampleRate
         isBluetoothOutput = snap.isBluetooth
+        isUsbAudioOutput = snap.isUsbAudio
         isSpatialAudioActive = snap.isSpatialAudioActive
         btPortLabel = snap.btPortLabel
         routeName = snap.routeName
@@ -855,6 +862,9 @@ final class AudioCastClient: ObservableObject {
             if let c = json["codec"] as? String, let parsed = AudioCodec(rawValue: c) {
                 codec = parsed
             }
+            if let sr = json["sample_rate"] as? Int, sr > 0 {
+                streamSampleRate = sr
+            }
             if let br = json["bitrate"] as? Int {
                 bitrate = br
             }
@@ -901,19 +911,23 @@ final class AudioCastClient: ObservableObject {
             if let c = json["codec"] as? String, let parsed = AudioCodec(rawValue: c) {
                 codec = parsed
             }
+            if let sr = json["sample_rate"] as? Int, sr > 0 {
+                streamSampleRate = sr
+            }
             if let br = json["bitrate"] as? Int {
                 bitrate = br
             }
             if let fms = json["frame_ms"] as? Int {
                 frameMs = fms
-                player.updateSettings(
-                    frameMs: fms,
-                    latencyMode: latencyMode,
-                    btProfile: btProfile,
-                    mixWithOthers: mixWithOthers,
-                    isTunnel: isExternalNetwork
-                )
             }
+            player.updateSettings(
+                frameMs: frameMs,
+                sampleRate: Double(streamSampleRate),
+                latencyMode: latencyMode,
+                btProfile: btProfile,
+                mixWithOthers: mixWithOthers,
+                isTunnel: isExternalNetwork
+            )
 
         case "latency_mode_updated":
             if let lm = json["latency_mode"] as? String, let mode = LatencyMode(rawValue: lm) {
