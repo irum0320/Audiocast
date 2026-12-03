@@ -4,6 +4,7 @@ mod audio;
 mod hls;
 mod media;
 mod network;
+mod process_audio;
 mod protocol;
 mod server;
 mod tray;

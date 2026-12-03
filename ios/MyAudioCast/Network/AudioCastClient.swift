@@ -8,6 +8,7 @@ private final class UdpAudioReceiver: @unchecked Sendable {
     private var helloTimer: DispatchSourceTimer?
     private var clientId: String = ""
     private var didAck: Bool = false
+    private var isBackgroundMode: Bool = false
     private var onPacket: ((Data) -> Void)?
     private var onAck: (() -> Void)?
 
@@ -74,10 +75,21 @@ private final class UdpAudioReceiver: @unchecked Sendable {
         conn.send(content: payload, completion: .contentProcessed({ _ in }))
     }
 
+    func setBackgroundMode(_ bg: Bool) {
+        queue.async { [weak self] in
+            guard let self = self, self.isBackgroundMode != bg else { return }
+            self.isBackgroundMode = bg
+            if let conn = self.connection {
+                self.startHelloTimer(on: conn)
+            }
+        }
+    }
+
     private func startHelloTimer(on conn: NWConnection) {
         helloTimer?.cancel()
+        let interval: Double = isBackgroundMode ? 5.0 : 2.5
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 2.0, repeating: 2.0)
+        timer.schedule(deadline: .now() + interval, repeating: interval)
         timer.setEventHandler { [weak self, weak conn] in
             guard let self = self, let conn = conn, self.connection === conn else { return }
             self.sendHello(on: conn)
@@ -177,6 +189,11 @@ final class AudioCastClient: ObservableObject {
     @Published var pcMuted = false
     @Published var nowPlaying: NowPlayingInfo?
 
+    @Published var audioSourceMode: AudioSourceMode = .all
+    @Published var audioSourceExe: String = ""
+    @Published var audioSourceName: String = ""
+    @Published var pcAudioApps: [PCAudioApp] = []
+
     @Published var rttMs: Int?
     @Published var bufferedMs: Int = 0
     @Published var outputLatencyMs: Int = 0
@@ -217,6 +234,7 @@ final class AudioCastClient: ObservableObject {
     private var pendingAutoListen = false
     private var shouldResumeListening = false
     private var userInitiatedDisconnect = false
+    private var isInForeground = true
     private var reconnectAttempt = 0
     private var fallbackQueue: [String] = []
     private var lastPathSignature: String?
@@ -293,13 +311,59 @@ final class AudioCastClient: ObservableObject {
         }
     }
 
-    func handleSceneActive() {
-        guard !userInitiatedDisconnect else { return }
-        if isReconnecting {
-            reconnectAttempt = 0
-            triggerReconnectNow()
-        } else if isConnected {
-            sendPingNow()
+    func setForeground(_ active: Bool) {
+        let changed = (isInForeground != active)
+        isInForeground = active
+        udpReceiver.setBackgroundMode(!active)
+
+        if active {
+            if isListening && statsTimer == nil {
+                startStatsTimer()
+            }
+            if isConnected && changed {
+                startPingTimer()
+            }
+            guard !userInitiatedDisconnect else { return }
+            if isReconnecting {
+                reconnectAttempt = 0
+                triggerReconnectNow()
+            } else if isConnected {
+                sendPingNow()
+            }
+        } else {
+            // Stop UI telemetry timer while backgrounded/locked to save battery & CPU wakeups
+            statsTimer?.invalidate()
+            statsTimer = nil
+            if isConnected && changed {
+                startPingTimer()
+            }
+        }
+    }
+
+    func requestPCAudioApps() {
+        guard isConnected else { return }
+        sendJSON(["type": "request_apps"])
+    }
+
+    func setAudioSource(mode: AudioSourceMode, exe: String? = nil, name: String? = nil) {
+        audioSourceMode = mode
+        if mode == .all {
+            audioSourceExe = ""
+            audioSourceName = ""
+            sendJSON(["type": "audio_source", "mode": "all"])
+        } else {
+            let targetExe = (exe ?? audioSourceExe).trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetName = (name ?? audioSourceName).trimmingCharacters(in: .whitespacesAndNewlines)
+            audioSourceExe = targetExe
+            audioSourceName = targetName.isEmpty ? targetExe : targetName
+            if !targetExe.isEmpty {
+                sendJSON([
+                    "type": "audio_source",
+                    "mode": mode.rawValue,
+                    "exe": targetExe,
+                    "name": audioSourceName,
+                ])
+            }
         }
     }
 
@@ -793,7 +857,12 @@ final class AudioCastClient: ObservableObject {
 
     private func startStatsTimer() {
         statsTimer?.invalidate()
-        statsTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        guard isInForeground else {
+            statsTimer = nil
+            return
+        }
+        // 0.5s refresh keeps telemetry smooth with half the main-thread wakeups
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshStats()
             }
@@ -881,6 +950,7 @@ final class AudioCastClient: ObservableObject {
                 pcMuted = muted
             }
             parseNowPlaying(json["now_playing"])
+            parseAudioSource(json["audio_source"])
 
             sendJSON(["type": "client_prefs", "pause_on_disconnect": pauseOnDisconnect])
 
@@ -950,6 +1020,20 @@ final class AudioCastClient: ObservableObject {
                 pcMuted = muted
             }
 
+        case "audio_source_updated":
+            parseAudioSource(json["audio_source"])
+
+        case "audio_apps":
+            if let arr = json["apps"] as? [[String: Any]] {
+                pcAudioApps = arr.compactMap { item in
+                    guard let exe = item["exe"] as? String, !exe.isEmpty else { return nil }
+                    let name = (item["name"] as? String) ?? exe
+                    let pid = (item["pid"] as? Int) ?? 0
+                    let active = (item["active"] as? Bool) ?? false
+                    return PCAudioApp(exe: exe, name: name, pid: pid, active: active)
+                }
+            }
+
         case "now_playing":
             parseNowPlaying(json["now_playing"])
             if pendingAutoListen {
@@ -962,6 +1046,14 @@ final class AudioCastClient: ObservableObject {
         default:
             break
         }
+    }
+
+    private func parseAudioSource(_ raw: Any?) {
+        guard let dict = raw as? [String: Any] else { return }
+        let modeStr = (dict["mode"] as? String) ?? "all"
+        audioSourceMode = AudioSourceMode(rawValue: modeStr) ?? .all
+        audioSourceExe = (dict["exe"] as? String) ?? ""
+        audioSourceName = (dict["name"] as? String) ?? audioSourceExe
     }
 
     private func parseNowPlaying(_ raw: Any?) {
@@ -983,7 +1075,8 @@ final class AudioCastClient: ObservableObject {
 
     private func startPingTimer() {
         pingTimer?.invalidate()
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+        let interval: TimeInterval = isInForeground ? 3.0 : 6.0
+        pingTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.pingTick()
             }
@@ -993,13 +1086,14 @@ final class AudioCastClient: ObservableObject {
     private func pingTick() {
         guard isConnected else { return }
         let now = Date()
+        let timeout: TimeInterval = isInForeground ? 9.0 : 16.0
         // Detect silently half-open sockets (e.g., Wi-Fi drop or carrier NAT timeout)
-        if now.timeIntervalSince(lastPongDate) > 7.5 {
+        if now.timeIntervalSince(lastPongDate) > timeout {
             shouldResumeListening = isListening || shouldResumeListening
             scheduleAutoReconnect(immediate: true, reason: "서버 응답 없음")
             return
         }
-        pingStartTimes = pingStartTimes.filter { now.timeIntervalSince($0.value) < 10.0 }
+        pingStartTimes = pingStartTimes.filter { now.timeIntervalSince($0.value) < 12.0 }
         sendPingNow()
     }
 

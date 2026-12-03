@@ -9,6 +9,73 @@ struct SettingsSheetView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if client.isConnected {
+                    Section {
+                        Picker("캡처 범위", selection: Binding(
+                            get: { client.audioSourceMode },
+                            set: { newMode in
+                                if newMode == .all {
+                                    client.setAudioSource(mode: .all)
+                                } else {
+                                    client.requestPCAudioApps()
+                                    if let first = client.pcAudioApps.first(where: { $0.exe == client.audioSourceExe }) ?? client.pcAudioApps.first {
+                                        client.setAudioSource(mode: newMode, exe: first.exe, name: first.name)
+                                    } else {
+                                        client.audioSourceMode = newMode
+                                    }
+                                }
+                            }
+                        )) {
+                            ForEach(AudioSourceMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+
+                        if client.audioSourceMode != .all {
+                            if client.pcAudioApps.isEmpty {
+                                HStack {
+                                    Text("재생 중인 PC 앱 없음")
+                                        .foregroundColor(.secondary)
+                                    Spacer()
+                                    Button("새로고침") {
+                                        client.requestPCAudioApps()
+                                    }
+                                }
+                            } else {
+                                Picker("대상 앱", selection: Binding(
+                                    get: {
+                                        client.audioSourceExe.isEmpty
+                                            ? (client.pcAudioApps.first?.exe ?? "")
+                                            : client.audioSourceExe
+                                    },
+                                    set: { newExe in
+                                        let name = client.pcAudioApps.first(where: { $0.exe == newExe })?.name ?? newExe
+                                        client.setAudioSource(mode: client.audioSourceMode, exe: newExe, name: name)
+                                    }
+                                )) {
+                                    ForEach(client.pcAudioApps) { app in
+                                        Text(app.active ? "\(app.name) (재생 중)" : app.name).tag(app.exe)
+                                    }
+                                }
+
+                                Button {
+                                    client.requestPCAudioApps()
+                                } label: {
+                                    Label("PC 앱 목록 새로고침", systemImage: "arrow.clockwise")
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("PC 오디오 소스")
+                    } footer: {
+                        Text(client.audioSourceMode == .all
+                             ? "PC에서 나는 모든 소리를 전송합니다."
+                             : (client.audioSourceMode == .include
+                                ? "선택한 앱의 소리만 격리해 전송합니다. 카톡 알림음과 PC 음장·마스터 볼륨 간섭이 제거됩니다."
+                                : "선택한 앱의 소리만 빼고 나머지 PC 소리를 전송합니다."))
+                    }
+                }
+
                 Section {
                     Picker("오디오 코덱", selection: Binding(
                         get: { client.codec },
@@ -115,6 +182,11 @@ struct SettingsSheetView: View {
             }
             .navigationTitle("오디오 설정")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if client.isConnected {
+                    client.requestPCAudioApps()
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("완료") {

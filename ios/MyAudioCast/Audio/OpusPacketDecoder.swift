@@ -94,7 +94,8 @@ final class OpusPacketDecoder {
         } else if code == 1 || code == 2 {
             count = 2
         } else if opusData.count >= 2 {
-            count = max(1, Int(opusData[1] & 0x3F))
+            let secondIdx = opusData.index(after: opusData.startIndex)
+            count = max(1, Int(opusData[secondIdx] & 0x3F))
         } else {
             count = 1
         }

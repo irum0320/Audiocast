@@ -163,6 +163,30 @@ enum ConnectionRoute: String, Sendable {
     }
 }
 
+enum AudioSourceMode: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case include
+    case exclude
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "PC 전체"
+        case .include: return "특정 앱만"
+        case .exclude: return "특정 앱 제외"
+        }
+    }
+}
+
+struct PCAudioApp: Identifiable, Hashable, Sendable {
+    var id: String { exe }
+    let exe: String
+    let name: String
+    let pid: Int
+    let active: Bool
+}
+
 struct NowPlayingInfo: Codable, Equatable, Sendable {
     let title: String
     let artist: String
@@ -210,9 +234,13 @@ struct AudioPacket: Sendable {
             if pktType == typePCM24 {
                 guard payloadLen >= 4 else { return nil }
                 parsedSampleRate = Int(readUInt32LE(base, offset: headerSize))
-                payload = data.subdata(in: (headerSize + 4)..<payloadEnd)
+                let s = data.index(data.startIndex, offsetBy: headerSize + 4)
+                let e = data.index(data.startIndex, offsetBy: payloadEnd)
+                payload = data[s..<e]
             } else {
-                payload = data.subdata(in: headerSize..<payloadEnd)
+                let s = data.index(data.startIndex, offsetBy: headerSize)
+                let e = data.index(data.startIndex, offsetBy: payloadEnd)
+                payload = data[s..<e]
             }
 
             var fecPayload: Data? = nil
@@ -221,7 +249,9 @@ struct AudioPacket: Sendable {
                 let fecLen = Int(readUInt16LE(base, offset: payloadEnd + 1))
                 let fecStart = payloadEnd + 3
                 if hasFec == 1, fecLen > 0, data.count >= fecStart + fecLen {
-                    fecPayload = data.subdata(in: fecStart..<(fecStart + fecLen))
+                    let fs = data.index(data.startIndex, offsetBy: fecStart)
+                    let fe = data.index(data.startIndex, offsetBy: fecStart + fecLen)
+                    fecPayload = data[fs..<fe]
                 }
             }
             return AudioPacket(

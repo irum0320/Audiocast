@@ -19,7 +19,7 @@ struct GameModeActivatorView: UIViewRepresentable {
         mtkView.isOpaque = false
         mtkView.backgroundColor = .clear
         mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        mtkView.preferredFramesPerSecond = 15
+        mtkView.preferredFramesPerSecond = 10
         mtkView.enableSetNeedsDisplay = false
         mtkView.isPaused = true
         mtkView.isUserInteractionEnabled = false

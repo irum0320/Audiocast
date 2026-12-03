@@ -273,11 +273,26 @@ private final class StereoRingBuffer: @unchecked Sendable {
                 let bump = isExternalNet ? samplesForMsLocked(30) : samplesForMsLocked(10)
                 let cap = isExternalNet ? samplesForMsLocked(180) : samplesForMsLocked(40)
                 dynamicExtraSamples = min(cap, dynamicExtraSamples + bump)
-                for j in i..<frameCount {
-                    lastL *= 0.92
-                    lastR *= 0.92
-                    leftOut[j] = lastL
-                    rightOut[j] = lastR
+                // Smooth reversed-tail micro-fadeout to suppress audible "tick/pop" on micro-underrun
+                let anchor = Int(readPos)
+                let rem = frameCount - i
+                let fadeLen = min(rem, max(32, samplesForMsLocked(3)))
+                for k in 0..<rem {
+                    if k < fadeLen {
+                        let gainFade = 1.0 - Float(k + 1) / Float(fadeLen)
+                        let revIdx = (anchor - 1 - k) & mask
+                        let sL = leftBuf[revIdx] * currentGain * gainFade
+                        let sR = rightBuf[revIdx] * currentGain * gainFade
+                        leftOut[i + k] = sL
+                        rightOut[i + k] = sR
+                        lastL = sL
+                        lastR = sR
+                    } else {
+                        leftOut[i + k] = 0.0
+                        rightOut[i + k] = 0.0
+                        lastL = 0.0
+                        lastR = 0.0
+                    }
                 }
                 os_unfair_lock_unlock(lock)
                 return

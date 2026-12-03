@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -29,6 +29,10 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 use crate::hls::{AacStreamEncoder, LiveHlsMuxer};
 use crate::media::ComGuard;
+use crate::process_audio::{
+    enumerate_audio_apps, find_root_pid_for_exe, open_process_loopback_raw, AudioAppInfo,
+    AudioSourceMode, AudioSourceSelection, MmcssGuard,
+};
 use crate::protocol::{
     clamp_bitrate, pack_opus_packet, pack_pcm24_packet, pack_pcm_packet, Codec, LatencyMode,
     TARGET_CHANNELS, TARGET_SAMPLE_RATE,
@@ -58,6 +62,7 @@ struct EngineConfig {
     active_device_index: usize,
     active_device_name: String,
     active_sample_rate: u32,
+    source: AudioSourceSelection,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -101,6 +106,7 @@ pub struct AudioEngine {
     device_switch_version: Arc<AtomicU64>,
     streaming: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    active_clients: Arc<AtomicUsize>,
     tx_bytes_window: Arc<AtomicU64>,
     actual_kbps_x10: Arc<AtomicU64>,
     levels: Arc<Mutex<(f32, f32)>>,
@@ -123,11 +129,13 @@ impl AudioEngine {
                 active_device_index: 0,
                 active_device_name: "No Device".to_string(),
                 active_sample_rate: TARGET_SAMPLE_RATE,
+                source: AudioSourceSelection::default(),
             })),
             config_version: Arc::new(AtomicU64::new(1)),
             device_switch_version: Arc::new(AtomicU64::new(1)),
             streaming: Arc::new(AtomicBool::new(true)),
             running: Arc::new(AtomicBool::new(false)),
+            active_clients: Arc::new(AtomicUsize::new(0)),
             tx_bytes_window: Arc::new(AtomicU64::new(0)),
             actual_kbps_x10: Arc::new(AtomicU64::new(0)),
             levels: Arc::new(Mutex::new((0.0, 0.0))),
@@ -224,10 +232,38 @@ impl AudioEngine {
         self.streaming.store(enabled, Ordering::Release);
     }
 
+    pub fn set_active_clients(&self, count: usize) {
+        self.active_clients.store(count, Ordering::Release);
+    }
+
+    pub fn audio_source(&self) -> AudioSourceSelection {
+        self.config.lock().source.clone()
+    }
+
+    pub fn set_audio_source(&self, mut sel: AudioSourceSelection) -> AudioSourceSelection {
+        if sel.mode == AudioSourceMode::All
+            || sel.exe.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true)
+        {
+            sel = AudioSourceSelection::default();
+        } else {
+            sel.exe = sel.exe.map(|s| s.trim().to_ascii_lowercase());
+            if sel.name.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+                sel.name = sel.exe.clone();
+            }
+        }
+        {
+            let mut cfg = self.config.lock();
+            cfg.source = sel.clone();
+        }
+        self.device_switch_version.fetch_add(1, Ordering::Release);
+        sel
+    }
+
     pub fn switch_device(&self, index: usize) {
         {
             let mut cfg = self.config.lock();
             cfg.device_index = Some(index);
+            cfg.source = AudioSourceSelection::default();
         }
         self.device_switch_version.fetch_add(1, Ordering::Release);
     }
@@ -241,6 +277,7 @@ impl AudioEngine {
         let device_switch_version = Arc::clone(&self.device_switch_version);
         let streaming = Arc::clone(&self.streaming);
         let running = Arc::clone(&self.running);
+        let active_clients = Arc::clone(&self.active_clients);
         let tx_bytes_window = Arc::clone(&self.tx_bytes_window);
         let actual_kbps_x10 = Arc::clone(&self.actual_kbps_x10);
         let levels = Arc::clone(&self.levels);
@@ -257,6 +294,7 @@ impl AudioEngine {
                     device_switch_version,
                     streaming,
                     running,
+                    active_clients,
                     tx_bytes_window,
                     actual_kbps_x10,
                     levels,
@@ -280,6 +318,11 @@ impl AudioEngine {
     pub fn list_loopback_devices(&self) -> Vec<AudioDeviceInfo> {
         let _com = ComGuard::init_mta();
         enumerate_render_devices().into_iter().map(|(info, _)| info).collect()
+    }
+
+    pub fn list_audio_apps(&self) -> Vec<AudioAppInfo> {
+        let _com = ComGuard::init_mta();
+        enumerate_audio_apps()
     }
 }
 
@@ -410,6 +453,53 @@ struct OpenedLoopback {
     index: usize,
     device_id: String,
     name: String,
+    attached_pid: Option<u32>,
+}
+
+fn get_default_render_device_format() -> (u32, usize, String) {
+    let devices = enumerate_render_devices();
+    if let Some((info, _)) = devices.iter().find(|(d, _)| d.is_default).or_else(|| devices.first()) {
+        (info.sample_rate, info.index, info.name.clone())
+    } else {
+        (TARGET_SAMPLE_RATE, 0, "Default Device".to_string())
+    }
+}
+
+fn open_capture_target(
+    requested_index: Option<usize>,
+    source: &AudioSourceSelection,
+) -> Result<OpenedLoopback, String> {
+    if source.mode != AudioSourceMode::All {
+        if let Some(ref exe) = source.exe {
+            let pid = find_root_pid_for_exe(exe)
+                .ok_or_else(|| format!("Target app '{exe}' is not currently running"))?;
+            let (def_sr, def_idx, _) = get_default_render_device_format();
+            let exclude = source.mode == AudioSourceMode::Exclude;
+            let (client, capture, ev_opt) = open_process_loopback_raw(pid, exclude, def_sr)?;
+            let label = source.name.as_deref().unwrap_or(exe);
+            let display_name = if exclude {
+                format!("PC 전체 ({label} 제외)")
+            } else {
+                format!("{label} [앱 격리]")
+            };
+            return Ok(OpenedLoopback {
+                client,
+                capture,
+                format: CaptureFormat {
+                    sample_rate: def_sr.clamp(44_100, 192_000),
+                    channels: 2,
+                    bits_per_sample: 32,
+                    is_float: true,
+                },
+                event: ev_opt.map(EventHandleGuard),
+                index: def_idx,
+                device_id: String::new(),
+                name: display_name,
+                attached_pid: Some(pid),
+            });
+        }
+    }
+    open_loopback(requested_index)
 }
 
 fn get_default_render_device_id() -> Option<String> {
@@ -538,15 +628,23 @@ fn open_loopback(requested_index: Option<usize>) -> Result<OpenedLoopback, Strin
             index: info.index,
             device_id,
             name: info.name,
+            attached_pid: None,
         })
     }
 }
 
-fn convert_to_stereo_f32(raw: &[u8], frames: usize, fmt: CaptureFormat) -> Vec<f32> {
+fn convert_to_stereo_f32_into(
+    raw: &[u8],
+    frames: usize,
+    fmt: CaptureFormat,
+    multi: &mut Vec<f32>,
+    stereo: &mut Vec<f32>,
+) {
     let ch = fmt.channels as usize;
     let bytes_per_sample = (fmt.bits_per_sample / 8).max(1) as usize;
     let total_samples = frames * ch;
-    let mut multi = Vec::with_capacity(total_samples);
+    multi.clear();
+    multi.reserve(total_samples.saturating_sub(multi.capacity()));
 
     if fmt.is_float && bytes_per_sample == 4 {
         for chunk in raw.chunks_exact(4).take(total_samples) {
@@ -571,7 +669,8 @@ fn convert_to_stereo_f32(raw: &[u8], frames: usize, fmt: CaptureFormat) -> Vec<f
     }
 
     let actual_frames = multi.len() / ch;
-    let mut stereo = Vec::with_capacity(actual_frames * 2);
+    stereo.clear();
+    stereo.reserve((actual_frames * 2).saturating_sub(stereo.capacity()));
 
     for f in 0..actual_frames {
         let base = f * ch;
@@ -609,7 +708,6 @@ fn convert_to_stereo_f32(raw: &[u8], frames: usize, fmt: CaptureFormat) -> Vec<f
             }
         }
     }
-    stereo
 }
 
 struct LinearResampler {
@@ -683,6 +781,7 @@ fn capture_worker(
     device_switch_version: Arc<AtomicU64>,
     streaming: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    active_clients: Arc<AtomicUsize>,
     tx_bytes_window: Arc<AtomicU64>,
     actual_kbps_x10: Arc<AtomicU64>,
     levels: Arc<Mutex<(f32, f32)>>,
@@ -691,40 +790,36 @@ fn capture_worker(
     hls: Arc<LiveHlsMuxer>,
 ) {
     let _com = ComGuard::init_mta();
-    let _timer = WinTimerGuard::acquire();
+    let mut timer_guard: Option<WinTimerGuard> = None;
+    let mut mmcss_guard: Option<MmcssGuard> = None;
 
     let mut cur_cfg = config.lock().clone();
     let mut last_cfg_ver = config_version.load(Ordering::Acquire);
     let mut last_dev_ver = device_switch_version.load(Ordering::Acquire);
 
-    let mut loopback = match open_loopback(cur_cfg.device_index) {
-        Ok(lb) => {
-            let mut guard = config.lock();
-            guard.active_device_index = lb.index;
-            guard.active_device_name = lb.name.clone();
-            guard.active_sample_rate = lb.format.sample_rate;
-            Some(lb)
-        }
-        Err(e) => {
-            warn!("Could not open default loopback stream: {e}");
-            None
-        }
-    };
+    // Populate initial device info cleanly without holding high-res timer while idle
+    {
+        let (def_sr, def_idx, def_name) = get_default_render_device_format();
+        let mut guard = config.lock();
+        guard.active_device_index = def_idx;
+        guard.active_device_name = def_name;
+        guard.active_sample_rate = def_sr;
+    }
 
-    let mut resampler = LinearResampler::new(
-        loopback
-            .as_ref()
-            .map(|l| l.format.sample_rate)
-            .unwrap_or(TARGET_SAMPLE_RATE),
-    );
+    let mut loopback: Option<OpenedLoopback> = None;
+    let mut resampler = LinearResampler::new(TARGET_SAMPLE_RATE);
     let mut ring: VecDeque<f32> = VecDeque::with_capacity(TARGET_SAMPLE_RATE as usize / 10 * 2);
+    let mut multi_scratch: Vec<f32> = Vec::with_capacity(4096);
+    let mut stereo_scratch: Vec<f32> = Vec::with_capacity(4096);
+    let mut frame_scratch: Vec<f32> = Vec::with_capacity(8192);
+    let mut pcm_scratch: Vec<u8> = Vec::with_capacity(1400);
     let mut opus_enc = new_opus_encoder(cur_cfg.bitrate);
     let mut aac_enc: Option<AacStreamEncoder> = None;
     let mut prev_opus_payload: Option<Vec<u8>> = None;
     let mut seq: u32 = 0;
     let start_instant = Instant::now();
     let mut last_emit = Instant::now();
-    let mut last_reopen_attempt = Instant::now();
+    let mut last_reopen_attempt = Instant::now() - Duration::from_secs(5);
     let mut last_default_check = Instant::now();
     let mut last_bps_sample = Instant::now();
     let mut opus_out_buf = [0u8; 4000];
@@ -735,7 +830,6 @@ fn capture_worker(
             last_cfg_ver = ver;
             let new_cfg = config.lock().clone();
             if new_cfg.codec != cur_cfg.codec || new_cfg.latency_mode != cur_cfg.latency_mode {
-                // Reset Opus encoder and ring cleanly when switching codec/Hi-Res or frame size
                 opus_enc = new_opus_encoder(new_cfg.bitrate);
                 prev_opus_payload = None;
                 if new_cfg.codec != cur_cfg.codec {
@@ -754,23 +848,67 @@ fn capture_worker(
             cur_cfg = new_cfg;
         }
 
+        let is_streaming = streaming.load(Ordering::Acquire);
+        let has_consumers = active_clients.load(Ordering::Acquire) > 0;
+
+        // Power-saving idle sleep when nobody is connected and no dashboard is open:
+        // drops 1ms Windows timer & MMCSS Pro Audio so laptop CPUs enter deep C-states.
+        if !has_consumers || !is_streaming {
+            if let Some(old) = loopback.take() {
+                unsafe {
+                    let _ = old.client.Stop();
+                }
+            }
+            if timer_guard.is_some() {
+                timer_guard = None;
+            }
+            if mmcss_guard.is_some() {
+                mmcss_guard = None;
+            }
+            if aac_enc.is_some() {
+                aac_enc = None;
+            }
+            ring.clear();
+            tx_bytes_window.store(0, Ordering::Relaxed);
+            actual_kbps_x10.store(0, Ordering::Relaxed);
+            *levels.lock() = (0.0, 0.0);
+            thread::sleep(Duration::from_millis(120));
+            continue;
+        }
+
+        // Active consumer present: acquire 1ms timer & Windows MMCSS "Pro Audio" priority
+        if timer_guard.is_none() {
+            timer_guard = Some(WinTimerGuard::acquire());
+        }
+        if mmcss_guard.is_none() {
+            mmcss_guard = Some(MmcssGuard::acquire());
+        }
+
         let mut need_reopen = false;
         let dev_ver = device_switch_version.load(Ordering::Acquire);
         if dev_ver != last_dev_ver {
             last_dev_ver = dev_ver;
+            cur_cfg = config.lock().clone();
             need_reopen = true;
         }
 
-        // Auto-recover if loopback is None (device unplugged / RDP disconnect / wake from sleep)
         if loopback.is_none() && last_reopen_attempt.elapsed() >= Duration::from_secs(1) {
             need_reopen = true;
         }
 
-        // When following Windows default output device, hot-switch if the system default changes
         if !need_reopen && last_default_check.elapsed() >= Duration::from_secs(2) {
             last_default_check = Instant::now();
-            let req_idx = config.lock().device_index;
-            if req_idx.is_none() {
+            let snapshot_cfg = config.lock().clone();
+            if snapshot_cfg.source.mode != AudioSourceMode::All {
+                // Re-attach Process Loopback if target app restarted with a new PID
+                if let Some(ref exe) = snapshot_cfg.source.exe {
+                    let cur_pid = loopback.as_ref().and_then(|l| l.attached_pid);
+                    let live_pid = find_root_pid_for_exe(exe);
+                    if live_pid != cur_pid {
+                        need_reopen = true;
+                    }
+                }
+            } else if snapshot_cfg.device_index.is_none() {
                 if let (Some(ref lb), Some(def_id)) = (&loopback, get_default_render_device_id()) {
                     if !def_id.is_empty() && def_id != lb.device_id {
                         info!("Default Windows audio output changed; hot-switching WASAPI loopback");
@@ -782,14 +920,24 @@ fn capture_worker(
 
         if need_reopen {
             last_reopen_attempt = Instant::now();
-            let req_idx = config.lock().device_index;
+            let (req_idx, source_sel) = {
+                let g = config.lock();
+                (g.device_index, g.source.clone())
+            };
             if let Some(old) = loopback.take() {
                 unsafe {
                     let _ = old.client.Stop();
                 }
             }
             ring.clear();
-            match open_loopback(req_idx).or_else(|_| open_loopback(None)) {
+            let opened = open_capture_target(req_idx, &source_sel).or_else(|e| {
+                if source_sel.mode == AudioSourceMode::All {
+                    open_loopback(None)
+                } else {
+                    Err(e)
+                }
+            });
+            match opened {
                 Ok(lb) => {
                     resampler = LinearResampler::new(lb.format.sample_rate);
                     let mut guard = config.lock();
@@ -798,7 +946,7 @@ fn capture_worker(
                     guard.active_sample_rate = lb.format.sample_rate;
                     loopback = Some(lb);
                 }
-                Err(e) => warn!("Loopback open/reopen failed: {e}"),
+                Err(e) => warn!("Capture open/reopen waiting: {e}"),
             }
         }
 
@@ -851,24 +999,29 @@ fn capture_worker(
                     }
                     if num_frames > 0 {
                         if (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data_ptr.is_null() {
-                            let silent = vec![0.0f32; num_frames as usize * 2];
+                            stereo_scratch.clear();
+                            stereo_scratch.resize(num_frames as usize * 2, 0.0);
                             if is_hires {
-                                ring.extend(silent);
+                                ring.extend(stereo_scratch.iter().copied());
                             } else {
-                                resampler.push(&silent, &mut ring);
+                                resampler.push(&stereo_scratch, &mut ring);
                             }
                         } else {
                             let byte_len = num_frames as usize
                                 * lb.format.channels as usize
                                 * (lb.format.bits_per_sample / 8).max(1) as usize;
                             let raw_slice = std::slice::from_raw_parts(data_ptr, byte_len);
-                            let stereo =
-                                convert_to_stereo_f32(raw_slice, num_frames as usize, lb.format);
+                            convert_to_stereo_f32_into(
+                                raw_slice,
+                                num_frames as usize,
+                                lb.format,
+                                &mut multi_scratch,
+                                &mut stereo_scratch,
+                            );
                             if is_hires {
-                                // Bypass resampling in Hi-Res 24-bit mode to preserve native WASAPI sample rate
-                                ring.extend(stereo);
+                                ring.extend(stereo_scratch.iter().copied());
                             } else {
-                                resampler.push(&stereo, &mut ring);
+                                resampler.push(&stereo_scratch, &mut ring);
                             }
                         }
                     }
@@ -890,32 +1043,26 @@ fn capture_worker(
             continue;
         }
 
-        // Trim stale backlog above 25ms (or 2x frame) so latency never accumulates
-        let max_keep_floats = (frame_floats * 2).max((stream_sr as usize * 25 / 1000) * 2);
+        // Tight mode-aware backlog cap (12ms in Game mode, 20ms Auto, 40ms Music)
+        let max_keep_ms = (frame_ms as usize * 2).max(12);
+        let max_keep_floats = (frame_floats * 2).max((stream_sr as usize * max_keep_ms / 1000) * 2);
         if ring.len() > max_keep_floats {
             let drop_floats = (ring.len() - max_keep_floats) & !1;
             ring.drain(..drop_floats);
         }
 
-        let is_streaming = streaming.load(Ordering::Acquire);
-        if !is_streaming {
-            ring.clear();
-            tx_bytes_window.store(0, Ordering::Relaxed);
-            actual_kbps_x10.store(0, Ordering::Relaxed);
-            *levels.lock() = (0.0, 0.0);
-            continue;
-        }
-
         let mut emitted = false;
         while ring.len() >= frame_floats {
-            let frame: Vec<f32> = ring.drain(..frame_floats).collect();
+            frame_scratch.clear();
+            frame_scratch.extend(ring.drain(..frame_floats));
             emit_encoded_frame(
-                &frame,
+                &frame_scratch,
                 frame_samples,
                 stream_sr,
                 cur_cfg.codec,
                 &mut opus_enc,
                 &mut opus_out_buf,
+                &mut pcm_scratch,
                 &mut prev_opus_payload,
                 &mut seq,
                 start_instant,
@@ -930,22 +1077,23 @@ fn capture_worker(
             emitted = true;
         }
 
-        // Keep pipeline/HLS ticking smoothly during total desktop silence
+        // Keep pipeline/HLS ticking smoothly during desktop silence
         if !emitted && last_emit.elapsed() >= Duration::from_millis(frame_ms as u64) {
-            let mut frame = Vec::with_capacity(frame_floats);
-            while !ring.is_empty() && frame.len() < frame_floats {
+            frame_scratch.clear();
+            while !ring.is_empty() && frame_scratch.len() < frame_floats {
                 if let Some(v) = ring.pop_front() {
-                    frame.push(v);
+                    frame_scratch.push(v);
                 }
             }
-            frame.resize(frame_floats, 0.0);
+            frame_scratch.resize(frame_floats, 0.0);
             emit_encoded_frame(
-                &frame,
+                &frame_scratch,
                 frame_samples,
                 stream_sr,
                 cur_cfg.codec,
                 &mut opus_enc,
                 &mut opus_out_buf,
+                &mut pcm_scratch,
                 &mut prev_opus_payload,
                 &mut seq,
                 start_instant,
@@ -963,7 +1111,6 @@ fn capture_worker(
         if bps_elapsed >= Duration::from_millis(500) {
             let bytes = tx_bytes_window.swap(0, Ordering::Relaxed);
             let ms = bps_elapsed.as_millis().max(1) as u64;
-            // (bytes * 8 bits) / (ms / 1000 s) / 1000 kbps * 10 = (bytes * 80) / ms
             let kbps_x10 = (bytes.saturating_mul(80)) / ms;
             actual_kbps_x10.store(kbps_x10, Ordering::Relaxed);
             last_bps_sample = Instant::now();
@@ -985,6 +1132,7 @@ fn emit_encoded_frame(
     codec: Codec,
     opus_enc: &mut OpusEncoder,
     opus_out_buf: &mut [u8],
+    pcm_scratch: &mut Vec<u8>,
     prev_opus_payload: &mut Option<Vec<u8>>,
     seq: &mut u32,
     start_instant: Instant,
@@ -1011,28 +1159,28 @@ fn emit_encoded_frame(
                 // Chunk Hi-Res 24-bit stereo into <= 200 frames (1200B + 4B + 16B = 1220B <= 1280B MTU)
                 for sub in frame.chunks(400) {
                     *seq = seq.wrapping_add(1);
-                    let mut pcm24 = Vec::with_capacity(sub.len() * 3);
+                    pcm_scratch.clear();
                     for &s in sub {
                         let sample =
                             (s * 8_388_608.0).round().clamp(-8_388_608.0, 8_388_607.0) as i32;
                         let b = sample.to_le_bytes();
-                        pcm24.extend_from_slice(&b[0..3]);
+                        pcm_scratch.extend_from_slice(&b[0..3]);
                     }
-                    let wire = pack_pcm24_packet(*seq, ts_us, stream_sr, &pcm24);
+                    let wire = pack_pcm24_packet(*seq, ts_us, stream_sr, pcm_scratch);
                     tx_bytes_window.fetch_add(wire.len() as u64, Ordering::Relaxed);
                     let _ = wire_tx.send(Bytes::from(wire));
                 }
             }
             Codec::Pcm => {
-                // Chunk PCM into <= 240 stereo samples (960B + 16B = 976B <= 1280B Tailscale/5G MTU)
+                // Chunk PCM into <= 240 stereo samples (960B + 16B = 976B <= 1280B MTU)
                 for sub in frame.chunks(480) {
                     *seq = seq.wrapping_add(1);
-                    let mut pcm = Vec::with_capacity(sub.len() * 2);
+                    pcm_scratch.clear();
                     for &s in sub {
                         let sample = (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
-                        pcm.extend_from_slice(&sample.to_le_bytes());
+                        pcm_scratch.extend_from_slice(&sample.to_le_bytes());
                     }
-                    let wire = pack_pcm_packet(*seq, ts_us, &pcm);
+                    let wire = pack_pcm_packet(*seq, ts_us, pcm_scratch);
                     tx_bytes_window.fetch_add(wire.len() as u64, Ordering::Relaxed);
                     let _ = wire_tx.send(Bytes::from(wire));
                 }

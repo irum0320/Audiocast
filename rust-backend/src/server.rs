@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::audio::AudioEngine;
 use crate::media::{MediaController, NowPlayingInfo};
 use crate::network::{generate_qr_svg, get_tailscale_ip, PublicTunnel};
+use crate::process_audio::{AudioSourceMode, AudioSourceSelection};
 use crate::protocol::{TARGET_CHANNELS, UDP_ACK, UDP_HELLO};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,6 +232,7 @@ impl AppState {
             "latency_mode": self.audio.latency_mode().as_str(),
             "streaming": self.audio.streaming(),
             "autostart": crate::tray::is_autostart_enabled(),
+            "audio_source": self.audio.audio_source(),
             "device": {
                 "index": dev_idx,
                 "name": dev_name,
@@ -244,6 +246,20 @@ impl AppState {
             "now_playing": np,
             "clients": clients,
         })
+    }
+
+    pub fn refresh_active_clients(&self) -> (usize, usize) {
+        let listening_rx = self.receivers.lock().values().filter(|c| c.listening).count();
+        let http_cnt = self.http_clients.lock().len();
+        let hls_cnt = {
+            let mut hls = self.hls_clients.lock();
+            hls.retain(|_, ts| ts.elapsed() < Duration::from_secs(15));
+            hls.len()
+        };
+        let dash_cnt = self.dashboards.lock().len();
+        let total = listening_rx + http_cnt + hls_cnt + dash_cnt;
+        self.audio.set_active_clients(total);
+        (total, dash_cnt)
     }
 
     pub fn broadcast_control(&self, message: &Value) {
@@ -348,6 +364,28 @@ impl AppState {
                 let enabled = data.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
                 crate::tray::set_autostart_enabled(enabled)?;
             }
+            "audio_source" => {
+                let mode = AudioSourceMode::parse(
+                    data.get("mode").and_then(|v| v.as_str()).unwrap_or("all"),
+                );
+                let exe = data
+                    .get("exe")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let name = data
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let applied = self.audio.set_audio_source(AudioSourceSelection {
+                    mode,
+                    exe,
+                    name,
+                });
+                self.broadcast_control(&json!({
+                    "type": "audio_source_updated",
+                    "audio_source": applied,
+                }));
+            }
             _ => {}
         }
         Ok(())
@@ -361,6 +399,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/manifest.json", get(handle_manifest))
         .route("/api/status", get(handle_status))
         .route("/api/devices", get(handle_devices))
+        .route("/api/apps", get(handle_apps))
         .route("/api/qr.svg", get(handle_qr_svg))
         .route("/stream.aac", get(handle_aac_stream))
         .route("/hls/live.m3u8", get(handle_hls_playlist))
@@ -394,22 +433,30 @@ pub async fn run_background_tasks(state: Arc<AppState>, udp_socket: Arc<UdpSocke
         });
     }
 
-    // 2. Real-time Audio Fanout Task (UDP + TCP WebSocket)
+    // 2. Real-time Audio Fanout Task (reused buffers + periodic peer pruning)
     {
         let st = Arc::clone(&state);
         let sock = Arc::clone(&udp_socket);
         let mut audio_rx = st.audio.subscribe_wire();
         tokio::spawn(async move {
+            let mut udp_targets: Vec<SocketAddr> = Vec::with_capacity(8);
+            let mut tcp_targets: Vec<mpsc::Sender<Message>> = Vec::with_capacity(8);
+            let mut last_prune = Instant::now();
+
             loop {
                 match audio_rx.recv().await {
                     Ok(pkt) => {
-                        let mut udp_targets: Vec<SocketAddr> = Vec::new();
-                        let mut tcp_targets: Vec<mpsc::Sender<Message>> = Vec::new();
+                        udp_targets.clear();
+                        tcp_targets.clear();
 
                         {
                             let rx = st.receivers.lock();
                             let mut peers = st.udp_peers.lock();
-                            peers.retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(12));
+                            if last_prune.elapsed() >= Duration::from_secs(2) {
+                                last_prune = Instant::now();
+                                // 22s peer TTL allows iOS background keepalive to relax to 5s
+                                peers.retain(|_, (_, seen)| seen.elapsed() < Duration::from_secs(22));
+                            }
                             for c in rx.values() {
                                 if !c.listening {
                                     continue;
@@ -427,12 +474,12 @@ pub async fn run_background_tasks(state: Arc<AppState>, udp_socket: Arc<UdpSocke
                             }
                         }
 
-                        for addr in udp_targets {
+                        for &addr in &udp_targets {
                             let _ = sock.send_to(&pkt, addr).await;
                         }
                         if !tcp_targets.is_empty() {
                             let msg = Message::Binary(pkt.to_vec());
-                            for tx in tcp_targets {
+                            for tx in &tcp_targets {
                                 let _ = tx.try_send(msg.clone());
                             }
                         }
@@ -444,21 +491,31 @@ pub async fn run_background_tasks(state: Arc<AppState>, udp_socket: Arc<UdpSocke
         });
     }
 
-    // 3. Telemetry & Now-Playing Polling (~15 Hz)
+    // 3. Adaptive Power-Saving Telemetry & Now-Playing Polling
+    //    - Dashboard open: 15 Hz (66ms) for smooth VU meters
+    //    - Receiver only: 2 Hz (500ms) for Now Playing
+    //    - Completely idle: ~1.2 Hz (800ms) to minimize CPU wakeups
     {
         let st = Arc::clone(&state);
         tokio::spawn(async move {
-            let mut tick: u64 = 0;
-            let mut interval = tokio::time::interval(Duration::from_millis(66));
+            let mut last_ts_check = Instant::now();
+            let mut last_np_check = Instant::now();
+
             loop {
-                interval.tick().await;
-                tick += 1;
-                if tick % 150 == 0 {
+                let (total_active, dash_cnt) = st.refresh_active_clients();
+                let has_receivers = !st.receivers.lock().is_empty();
+
+                if last_ts_check.elapsed() >= Duration::from_secs(12) {
+                    last_ts_check = Instant::now();
                     if let Ok(ts) = tokio::task::spawn_blocking(get_tailscale_ip).await {
                         *st.tailscale_ip.lock() = ts;
                     }
                 }
-                if tick % 15 == 0 {
+
+                if (has_receivers || dash_cnt > 0)
+                    && last_np_check.elapsed() >= Duration::from_secs(1)
+                {
+                    last_np_check = Instant::now();
                     let np = st.media.get_now_playing().await;
                     let changed = {
                         let mut cache = st.now_playing_cache.lock();
@@ -476,20 +533,28 @@ pub async fn run_background_tasks(state: Arc<AppState>, udp_socket: Arc<UdpSocke
                         }));
                     }
                 }
-                let dashboard_txs: Vec<mpsc::Sender<Message>> =
-                    st.dashboards.lock().values().cloned().collect();
-                if !dashboard_txs.is_empty() {
-                    let msg = Message::Text(
-                        json!({
-                            "type": "telemetry",
-                            "state": st.build_state_payload(),
-                        })
-                        .to_string()
-                        .into(),
-                    );
-                    for tx in dashboard_txs {
-                        let _ = tx.try_send(msg.clone());
+
+                if dash_cnt > 0 {
+                    let dashboard_txs: Vec<mpsc::Sender<Message>> =
+                        st.dashboards.lock().values().cloned().collect();
+                    if !dashboard_txs.is_empty() {
+                        let msg = Message::Text(
+                            json!({
+                                "type": "telemetry",
+                                "state": st.build_state_payload(),
+                            })
+                            .to_string()
+                            .into(),
+                        );
+                        for tx in dashboard_txs {
+                            let _ = tx.try_send(msg.clone());
+                        }
                     }
+                    tokio::time::sleep(Duration::from_millis(66)).await;
+                } else if total_active > 0 || has_receivers {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(800)).await;
                 }
             }
         });
@@ -578,6 +643,13 @@ async fn handle_devices(State(state): State<Arc<AppState>>) -> Json<Value> {
         .await
         .unwrap_or_default();
     Json(json!({ "devices": devs }))
+}
+
+async fn handle_apps(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let apps = tokio::task::spawn_blocking(move || state.audio.list_audio_apps())
+        .await
+        .unwrap_or_default();
+    Json(json!({ "apps": apps }))
 }
 
 async fn handle_qr_svg(
@@ -778,6 +850,7 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
         "frame_ms": state.audio.frame_ms(),
         "latency_mode": state.audio.latency_mode().as_str(),
         "streaming": state.audio.streaming(),
+        "audio_source": state.audio.audio_source(),
         "volume": state.media.get_volume_state().volume,
         "muted": state.media.get_volume_state().muted,
         "now_playing": state.now_playing_cache.lock().clone(),
@@ -828,6 +901,15 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
                             client.transport = t;
                         }
                     }
+                    state.refresh_active_clients();
+                } else if msg_type == "request_apps" {
+                    let st_clone = Arc::clone(&state);
+                    let apps = tokio::task::spawn_blocking(move || st_clone.audio.list_audio_apps())
+                        .await
+                        .unwrap_or_default();
+                    let _ = ctrl_tx.try_send(Message::Text(
+                        json!({ "type": "audio_apps", "apps": apps }).to_string().into(),
+                    ));
                 } else if msg_type == "client_prefs" {
                     if let Some(pause) = data.get("pause_on_disconnect").and_then(|v| v.as_bool()) {
                         if let Some(client) = state.receivers.lock().get_mut(&cid) {
@@ -886,6 +968,7 @@ async fn serve_ws_dashboard(socket: WebSocket, state: Arc<AppState>) {
     let (tx, mut rx) = mpsc::channel::<Message>(32);
 
     state.dashboards.lock().insert(did.clone(), tx.clone());
+    state.refresh_active_clients();
     let _ = tx
         .send(Message::Text(
             json!({
@@ -940,6 +1023,7 @@ async fn serve_ws_dashboard(socket: WebSocket, state: Arc<AppState>) {
     }
 
     state.dashboards.lock().remove(&did);
+    state.refresh_active_clients();
     writer.abort();
 }
 

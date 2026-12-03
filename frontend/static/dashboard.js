@@ -7,6 +7,7 @@
   let qrMode = "lan";
   let lastQrSignature = "";
   let latestState = null;
+  let audioApps = [];
 
   function tunnelStatusText(s) {
     if (!s.tunnel_available) return "cloudflared 미설치";
@@ -48,6 +49,36 @@
   function send(msg) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(msg));
+    }
+  }
+
+  async function loadApps(selectedExe) {
+    try {
+      const res = await fetch("/api/apps");
+      const data = await res.json();
+      audioApps = data.apps || [];
+      const sel = $("app-select");
+      if (!sel) return;
+      sel.innerHTML = "";
+      if (!audioApps.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "소리 재생 중인 앱이 없습니다 (앱에서 재생 후 ↻)";
+        sel.appendChild(opt);
+        return;
+      }
+      for (const app of audioApps) {
+        const opt = document.createElement("option");
+        opt.value = app.exe;
+        opt.dataset.name = app.name;
+        opt.textContent = `${app.active ? "● " : ""}${app.name} (${app.exe})`;
+        if (selectedExe && app.exe.toLowerCase() === selectedExe.toLowerCase()) {
+          opt.selected = true;
+        }
+        sel.appendChild(opt);
+      }
+    } catch (e) {
+      console.error("Failed to load audio apps", e);
     }
   }
 
@@ -157,6 +188,24 @@
         .join("");
     }
 
+    // Audio source (Process Loopback)
+    const src = s.audio_source || { mode: "all", exe: null, name: null };
+    document.querySelectorAll("#source-mode-group .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.srcmode === src.mode);
+    });
+    const appRow = $("app-select-row");
+    if (appRow) {
+      appRow.classList.toggle("hidden", src.mode === "all");
+      if (src.mode !== "all") {
+        const sel = $("app-select");
+        if (sel.options.length === 0) {
+          loadApps(src.exe);
+        } else if (src.exe && sel.value !== src.exe) {
+          sel.value = src.exe;
+        }
+      }
+    }
+
     // Sync selected device if needed
     const sel = $("device-select");
     if (sel.options.length === 0 && s.device?.index != null) {
@@ -224,6 +273,44 @@
 
   $("refresh-dev-btn").addEventListener("click", () => {
     loadDevices(Number($("device-select").value));
+  });
+
+  function applySelectedAudioSource(mode) {
+    if (mode === "all") {
+      send({ type: "audio_source", mode: "all" });
+      return;
+    }
+    const sel = $("app-select");
+    const opt = sel?.selectedOptions?.[0];
+    if (opt && opt.value) {
+      send({ type: "audio_source", mode, exe: opt.value, name: opt.dataset.name || opt.value });
+    }
+  }
+
+  document.querySelectorAll("#source-mode-group .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mode = btn.dataset.srcmode;
+      document.querySelectorAll("#source-mode-group .seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.srcmode === mode);
+      });
+      $("app-select-row").classList.toggle("hidden", mode === "all");
+      if (mode === "all") {
+        send({ type: "audio_source", mode: "all" });
+      } else {
+        await loadApps(latestState?.audio_source?.exe);
+        applySelectedAudioSource(mode);
+      }
+    });
+  });
+
+  $("app-select")?.addEventListener("change", () => {
+    const activeBtn = document.querySelector("#source-mode-group .seg-btn.active");
+    const mode = activeBtn ? activeBtn.dataset.srcmode : "include";
+    applySelectedAudioSource(mode);
+  });
+
+  $("refresh-app-btn")?.addEventListener("click", () => {
+    loadApps(latestState?.audio_source?.exe);
   });
 
   document.querySelectorAll("#codec-group .seg-btn").forEach((btn) => {

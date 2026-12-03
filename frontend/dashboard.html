@@ -82,6 +82,26 @@
             <button id="refresh-dev-btn" class="btn btn-secondary" title="장치 새로고침">↻</button>
           </div>
 
+          <label class="field-label" style="margin-top: 14px;">앱별 소리 격리 (Process Loopback)</label>
+          <div class="seg-group three" id="source-mode-group" style="margin-bottom: 10px;">
+            <button class="seg-btn active" data-srcmode="all">
+              <strong>PC 전체</strong>
+              <span>모든 소리</span>
+            </button>
+            <button class="seg-btn" data-srcmode="include">
+              <strong>특정 앱만</strong>
+              <span>알림음 차단</span>
+            </button>
+            <button class="seg-btn" data-srcmode="exclude">
+              <strong>특정 앱 제외</strong>
+              <span>선택 앱만 빼고</span>
+            </button>
+          </div>
+          <div id="app-select-row" class="select-row hidden">
+            <select id="app-select"></select>
+            <button id="refresh-app-btn" class="btn btn-secondary" title="앱 목록 새로고침">↻</button>
+          </div>
+
           <div class="meters">
             <div class="meter-row">
               <span>L</span>

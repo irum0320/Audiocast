@@ -87,11 +87,24 @@ struct ContentView: View {
         }
         .onAppear {
             portInput = String(client.port)
-            bonjour.startBrowsing()
+            if !client.isConnected {
+                bonjour.startBrowsing()
+            }
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active {
-                client.handleSceneActive()
+            let active = (phase == .active)
+            client.setForeground(active)
+            if active && !client.isConnected {
+                bonjour.startBrowsing()
+            } else {
+                bonjour.stopBrowsing()
+            }
+        }
+        .onChange(of: client.isConnected) { connected in
+            if connected {
+                bonjour.stopBrowsing()
+            } else if scenePhase == .active {
+                bonjour.startBrowsing()
             }
         }
         .sheet(isPresented: $showScanner) {
@@ -261,8 +274,18 @@ struct ContentView: View {
         return client.isConnected ? "PC 오디오" : "연결된 PC 없음"
     }
 
+    private var activeSourceTag: String? {
+        guard client.audioSourceMode != .all, !client.audioSourceName.isEmpty else { return nil }
+        return client.audioSourceMode == .include
+            ? "\(client.audioSourceName)만"
+            : "\(client.audioSourceName) 제외"
+    }
+
     private var primarySubtitle: String {
         if let artist = client.nowPlaying?.artist, !artist.isEmpty {
+            if let tag = activeSourceTag {
+                return "\(artist) · \(tag)"
+            }
             return artist
         }
         if client.isListening {
@@ -270,10 +293,11 @@ struct ContentView: View {
                 ? "\(client.streamSampleRate / 1000)kHz"
                 : String(format: "%.1fkHz", Double(client.streamSampleRate) / 1000.0)
             let fmtLabel = client.codec == .pcm24 ? "24-bit · \(srKhz)" : client.codec.displayName
+            let suffix = activeSourceTag.map { "\(fmtLabel) · \($0)" } ?? fmtLabel
             if !client.routeName.isEmpty {
-                return "\(client.routeName) · \(fmtLabel)"
+                return "\(client.routeName) · \(suffix)"
             }
-            return "실시간 스트리밍 · \(fmtLabel)"
+            return "실시간 스트리밍 · \(suffix)"
         }
         return client.statusText
     }
