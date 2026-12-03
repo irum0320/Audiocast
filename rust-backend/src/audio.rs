@@ -109,8 +109,8 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new() -> Arc<Self> {
-        let (wire_tx, _) = broadcast::channel(64);
-        let (aac_tx, _) = broadcast::channel(64);
+        let (wire_tx, _) = broadcast::channel(256);
+        let (aac_tx, _) = broadcast::channel(128);
         Arc::new(Self {
             config: Arc::new(Mutex::new(EngineConfig {
                 codec: Codec::Opus,

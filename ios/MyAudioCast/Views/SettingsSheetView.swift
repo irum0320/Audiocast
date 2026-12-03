@@ -34,7 +34,9 @@ struct SettingsSheetView: View {
                 } footer: {
                     Text(client.codec == .opus
                          ? "Opus는 적은 데이터로 저지연·패킷 손실 복구(FEC)를 지원합니다."
-                         : "무손실 PCM은 48kHz 스테레오 원음을 그대로 전송하며 대역폭을 더 사용합니다.")
+                         : (client.isExternalNetwork
+                            ? "외부 5G·Tailscale 환경에서는 무손실 PCM(1.5Mbps) 대신 Opus 128~192kbps를 사용하면 끊김이 크게 줄어듭니다."
+                            : "무손실 PCM은 48kHz 스테레오 원음을 그대로 전송하며 대역폭을 더 사용합니다."))
                 }
 
                 Section {

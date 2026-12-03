@@ -16,8 +16,8 @@ struct AudioStats: Sendable {
 
 /// Lock-protected, real-time safe stereo ring buffer with adaptive jitter & drift control.
 private final class StereoRingBuffer: @unchecked Sendable {
-    private let capacity = 32768
-    private let mask = 32767
+    private let capacity = 65536
+    private let mask = 65535
     private let lock: UnsafeMutablePointer<os_unfair_lock>
     private let leftBuf: UnsafeMutablePointer<Float>
     private let rightBuf: UnsafeMutablePointer<Float>
@@ -25,10 +25,11 @@ private final class StereoRingBuffer: @unchecked Sendable {
     private var writeCount: UInt64 = 0
     private var readPos: Double = 0.0
     private var primed = false
+    private var didPlayOnce = false
 
     private var baseTargetSamples: Int = 1056
     private var baseMaxSamples: Int = 2640
-    private var tunnelExtraSamples: Int = 0
+    private var isExternalNet: Bool = false
     private var dynamicExtraSamples: Int = 0
     private var stableRendersSinceUnderrun: Int = 0
     private var underrunTotal: Int = 0
@@ -59,12 +60,12 @@ private final class StereoRingBuffer: @unchecked Sendable {
     }
 
     private func effectiveTarget() -> Int {
-        baseTargetSamples + tunnelExtraSamples + dynamicExtraSamples
+        baseTargetSamples + dynamicExtraSamples
     }
 
     private func effectiveMax() -> Int {
         let target = effectiveTarget()
-        return max(target + 960, baseMaxSamples + tunnelExtraSamples * 2 + dynamicExtraSamples * 2)
+        return min(capacity - 2048, max(target + 1440, baseMaxSamples + dynamicExtraSamples * 2))
     }
 
     func clear() {
@@ -72,6 +73,7 @@ private final class StereoRingBuffer: @unchecked Sendable {
         writeCount = 0
         readPos = 0.0
         primed = false
+        didPlayOnce = false
         dynamicExtraSamples = 0
         stableRendersSinceUnderrun = 0
         underrunTotal = 0
@@ -81,11 +83,15 @@ private final class StereoRingBuffer: @unchecked Sendable {
         os_unfair_lock_unlock(lock)
     }
 
-    func setTarget(targetMs: Int, maxMs: Int, isTunnel: Bool) {
+    func setTarget(targetMs: Int, maxMs: Int, isExternal: Bool) {
         os_unfair_lock_lock(lock)
         baseTargetSamples = max(240, targetMs * 48)
         baseMaxSamples = max(baseTargetSamples + 480, maxMs * 48)
-        tunnelExtraSamples = isTunnel ? (28 * 48) : 0
+        isExternalNet = isExternal
+        let maxDyn = isExternal ? (180 * 48) : (40 * 48)
+        if dynamicExtraSamples > maxDyn {
+            dynamicExtraSamples = maxDyn
+        }
         os_unfair_lock_unlock(lock)
     }
 
@@ -181,8 +187,11 @@ private final class StereoRingBuffer: @unchecked Sendable {
         var avail = Double(writeCount) - readPos
 
         if !primed {
-            if avail >= Double(targetSamples) {
+            // On initial start wait for full target; after an underrun resume smoothly at 70%
+            let primeThreshold = didPlayOnce ? Double(targetSamples) * 0.70 : Double(targetSamples)
+            if avail >= primeThreshold {
                 primed = true
+                didPlayOnce = true
                 fadeTotalSamples = 64
                 fadeSamplesRemaining = 64
             } else {
@@ -203,7 +212,7 @@ private final class StereoRingBuffer: @unchecked Sendable {
         let step: Double
         if avail > Double(targetSamples) + 240.0 {
             step = min(1.015, 1.0 + ((avail - Double(targetSamples)) / 48000.0) * 0.30)
-        } else if avail < Double(targetSamples) * 0.5 && avail > 192.0 {
+        } else if avail < Double(targetSamples) * 0.65 && avail > 192.0 {
             step = 0.996
         } else {
             step = 1.0
@@ -214,8 +223,10 @@ private final class StereoRingBuffer: @unchecked Sendable {
                 primed = false
                 underrunTotal &+= 1
                 stableRendersSinceUnderrun = 0
-                // Gently expand jitter cushion on underrun (up to +40ms) to stop repetitive dropouts
-                dynamicExtraSamples = min(40 * 48, dynamicExtraSamples + 10 * 48)
+                // Expand jitter cushion on underrun (+30ms up to +180ms on 5G/external, +10ms up to +40ms on LAN)
+                let bump = isExternalNet ? (30 * 48) : (10 * 48)
+                let cap = isExternalNet ? (180 * 48) : (40 * 48)
+                dynamicExtraSamples = min(cap, dynamicExtraSamples + bump)
                 for j in i..<frameCount {
                     lastL *= 0.92
                     lastR *= 0.92
@@ -249,12 +260,14 @@ private final class StereoRingBuffer: @unchecked Sendable {
             readPos += step
         }
 
-        // Slowly relax dynamic jitter cushion after sustained clean playback (~8s)
+        // Slowly relax dynamic jitter cushion after sustained clean playback
         if dynamicExtraSamples > 0 {
             stableRendersSinceUnderrun += frameCount
-            if stableRendersSinceUnderrun >= 48000 * 8 {
+            let relaxInterval = isExternalNet ? (48000 * 15) : (48000 * 8)
+            if stableRendersSinceUnderrun >= relaxInterval {
                 stableRendersSinceUnderrun = 0
-                dynamicExtraSamples = max(0, dynamicExtraSamples - 4 * 48)
+                let relaxStep = isExternalNet ? (8 * 48) : (4 * 48)
+                dynamicExtraSamples = max(0, dynamicExtraSamples - relaxStep)
             }
         }
         rebaseIfNeededLocked()
@@ -510,9 +523,9 @@ final class AudioPlayerEngine: @unchecked Sendable {
 
             self.ring.clear()
             self.ring.setTarget(
-                targetMs: latencyMode.targetBufferMs,
-                maxMs: latencyMode.maxBufferMs,
-                isTunnel: isTunnel
+                targetMs: isTunnel ? latencyMode.externalTargetBufferMs : latencyMode.targetBufferMs,
+                maxMs: isTunnel ? latencyMode.externalMaxBufferMs : latencyMode.maxBufferMs,
+                isExternal: isTunnel
             )
             self.ring.setGain(volume)
 
@@ -566,9 +579,9 @@ final class AudioPlayerEngine: @unchecked Sendable {
             self.currentMixWithOthers = mixWithOthers
             self.isTunnelMode = isTunnel
             self.ring.setTarget(
-                targetMs: latencyMode.targetBufferMs,
-                maxMs: latencyMode.maxBufferMs,
-                isTunnel: isTunnel
+                targetMs: isTunnel ? latencyMode.externalTargetBufferMs : latencyMode.targetBufferMs,
+                maxMs: isTunnel ? latencyMode.externalMaxBufferMs : latencyMode.maxBufferMs,
+                isExternal: isTunnel
             )
             self.opusDecoder.configure(sampleRate: 48000.0, channels: 2, frameMs: frameMs)
             if self.isRunning && !self.isInterrupted && needsSession {

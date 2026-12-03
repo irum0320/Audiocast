@@ -75,6 +75,22 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
         case .music: return 140
         }
     }
+
+    var externalTargetBufferMs: Int {
+        switch self {
+        case .game: return 35
+        case .auto: return 80
+        case .music: return 220
+        }
+    }
+
+    var externalMaxBufferMs: Int {
+        switch self {
+        case .game: return 100
+        case .auto: return 220
+        case .music: return 520
+        }
+    }
 }
 
 enum BluetoothProfile: String, CaseIterable, Identifiable, Sendable {

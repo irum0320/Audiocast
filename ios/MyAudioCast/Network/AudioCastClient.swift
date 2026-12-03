@@ -147,6 +147,10 @@ final class AudioCastClient: ObservableObject {
     @Published var tcpFallbackActive = false
     @Published var statusText = "연결 대기 중"
 
+    var isExternalNetwork: Bool {
+        activeRoute == .tunnel || activeRoute == .tailscale || (rttMs ?? 0) >= 35
+    }
+
     @Published var codec: AudioCodec = .opus
     @Published var bitrate: Int = 128_000
     @Published var frameMs: Int = 10
@@ -514,7 +518,7 @@ final class AudioCastClient: ObservableObject {
             latencyMode: latencyMode,
             btProfile: btProfile,
             mixWithOthers: mixWithOthers,
-            isTunnel: isUsingTunnel,
+            isTunnel: isExternalNetwork,
             volume: localVolume
         )
         isListening = true
@@ -649,7 +653,7 @@ final class AudioCastClient: ObservableObject {
             latencyMode: mode,
             btProfile: btProfile,
             mixWithOthers: mixWithOthers,
-            isTunnel: isUsingTunnel
+            isTunnel: isExternalNetwork
         )
         sendJSON(["type": "latency_mode", "mode": mode.rawValue])
     }
@@ -662,7 +666,7 @@ final class AudioCastClient: ObservableObject {
             latencyMode: latencyMode,
             btProfile: profile,
             mixWithOthers: mixWithOthers,
-            isTunnel: isUsingTunnel
+            isTunnel: isExternalNetwork
         )
     }
 
@@ -673,7 +677,7 @@ final class AudioCastClient: ObservableObject {
             latencyMode: latencyMode,
             btProfile: btProfile,
             mixWithOthers: mix,
-            isTunnel: isUsingTunnel
+            isTunnel: isExternalNetwork
         )
     }
 
@@ -876,7 +880,17 @@ final class AudioCastClient: ObservableObject {
         case "pong":
             lastPongDate = Date()
             if let ts = json["ts"] as? String, let sent = pingStartTimes.removeValue(forKey: ts) {
+                let prevExt = isExternalNetwork
                 rttMs = Int(Date().timeIntervalSince(sent) * 1000.0)
+                if isListening && prevExt != isExternalNetwork {
+                    player.updateSettings(
+                        frameMs: frameMs,
+                        latencyMode: latencyMode,
+                        btProfile: btProfile,
+                        mixWithOthers: mixWithOthers,
+                        isTunnel: isExternalNetwork
+                    )
+                }
             }
 
         case "settings_updated":
@@ -893,7 +907,7 @@ final class AudioCastClient: ObservableObject {
                     latencyMode: latencyMode,
                     btProfile: btProfile,
                     mixWithOthers: mixWithOthers,
-                    isTunnel: isUsingTunnel
+                    isTunnel: isExternalNetwork
                 )
             }
 
@@ -906,7 +920,7 @@ final class AudioCastClient: ObservableObject {
                     latencyMode: mode,
                     btProfile: btProfile,
                     mixWithOthers: mixWithOthers,
-                    isTunnel: isUsingTunnel
+                    isTunnel: isExternalNetwork
                 )
             }
 

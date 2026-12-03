@@ -715,7 +715,7 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
     let cid = Uuid::new_v4().simple().to_string()[..8].to_string();
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(32);
-    let (audio_tx, mut audio_rx) = mpsc::channel::<Message>(16);
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Message>(128);
 
     {
         state.receivers.lock().insert(
