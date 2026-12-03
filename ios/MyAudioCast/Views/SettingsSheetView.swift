@@ -104,6 +104,7 @@ struct SettingsSheetView: View {
 
                 if client.isListening {
                     Section("실시간 진단") {
+                        metricRow(title: "실시간 수신 비트레이트", value: "\(client.receivedKbps) kbps")
                         metricRow(title: "왕복 지연 (RTT)", value: client.rttMs.map { "\($0) ms" } ?? "-")
                         metricRow(title: "앱 지터 버퍼", value: "\(client.bufferedMs) ms")
                         metricRow(title: "iOS 오디오 출력 지연", value: "\(client.outputLatencyMs) ms")

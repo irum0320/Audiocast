@@ -550,12 +550,12 @@ struct ContentView: View {
     }
 
     private var telemetryFooter: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text("RTT \(client.rttMs.map { "\($0)ms" } ?? "-")")
             Text("·")
             Text("버퍼 \(client.bufferedMs)ms")
             Text("·")
-            Text("출력 \(client.outputLatencyMs)ms")
+            Text("\(client.receivedKbps) kbps")
             Text("·")
             Text(activeTransportBadge)
         }

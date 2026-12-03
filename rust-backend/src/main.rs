@@ -1,15 +1,20 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod audio;
 mod hls;
 mod media;
 mod network;
 mod protocol;
 mod server;
+mod tray;
 
+use std::fs::OpenOptions;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{mpsc as std_mpsc, Arc};
 
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::oneshot;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
@@ -22,18 +27,20 @@ struct CliArgs {
     host: String,
     port: u16,
     udp_port: Option<u16>,
-    no_browser: bool,
+    minimized: bool,
     no_mdns: bool,
     no_tunnel: bool,
+    no_tray: bool,
 }
 
 fn parse_args() -> CliArgs {
     let mut host = "0.0.0.0".to_string();
     let mut port = 8765u16;
     let mut udp_port = None;
-    let mut no_browser = false;
+    let mut minimized = false;
     let mut no_mdns = false;
     let mut no_tunnel = false;
+    let mut no_tray = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -57,9 +64,10 @@ fn parse_args() -> CliArgs {
                     }
                 }
             }
-            "--no-browser" => no_browser = true,
+            "--no-browser" | "--minimized" => minimized = true,
             "--no-mdns" => no_mdns = true,
             "--no-tunnel" => no_tunnel = true,
+            "--no-tray" => no_tray = true,
             _ => {}
         }
     }
@@ -68,9 +76,36 @@ fn parse_args() -> CliArgs {
         host,
         port,
         udp_port,
-        no_browser,
+        minimized,
         no_mdns,
         no_tunnel,
+        no_tray,
+    }
+}
+
+fn init_logging() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let log_path = std::env::var("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("MyAudioCast").join("myaudiocast.log"))
+        .unwrap_or_else(|_| PathBuf::from("myaudiocast.log"));
+
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    if let Ok(file) = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+    {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
     }
 }
 
@@ -90,112 +125,173 @@ fn locate_frontend_dir() -> PathBuf {
     candidates
         .into_iter()
         .find(|p| p.join("dashboard.html").is_file())
-        .unwrap_or_else(|| PathBuf::from("frontend"))
+        .unwrap_or_else(|| PathBuf::from("__embedded__"))
 }
 
-fn open_browser(url: &str) {
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
-}
-
-#[tokio::main]
-async fn main() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-
+fn main() {
+    init_logging();
     let cli = parse_args();
-    let lan_ip = get_lan_ip();
-    let ts_ip = get_tailscale_ip();
-    let udp_port = cli.udp_port.unwrap_or(cli.port);
-    let frontend_dir = locate_frontend_dir();
 
-    let tcp_addr: SocketAddr = format!("{}:{}", cli.host, cli.port)
-        .parse()
-        .expect("Invalid TCP listen address");
-    let udp_addr: SocketAddr = format!("{}:{}", cli.host, udp_port)
-        .parse()
-        .expect("Invalid UDP listen address");
-
-    let tcp_listener = TcpListener::bind(tcp_addr)
-        .await
-        .expect("Failed to bind TCP HTTP/WS port");
-    let actual_port = tcp_listener.local_addr().unwrap().port();
-    let udp_socket = Arc::new(
-        UdpSocket::bind(udp_addr)
-            .await
-            .expect("Failed to bind UDP audio port"),
-    );
-    let actual_udp_port = udp_socket.local_addr().unwrap().port();
-
-    let audio = AudioEngine::new();
-    audio.start();
-    let media = Arc::new(MediaController::new());
-    let tunnel = PublicTunnel::new(actual_port);
-    if !cli.no_tunnel && PublicTunnel::is_available() {
-        if let Err(e) = tunnel.start() {
-            warn!("External 5G tunnel could not start automatically: {e}");
+    // Prevent duplicate instances: if already running in tray, pop open its dashboard and exit.
+    #[cfg(windows)]
+    let _single_instance = {
+        match tray::acquire_single_instance() {
+            Some(guard) => guard,
+            None => {
+                if !cli.minimized {
+                    tray::open_dashboard_window(&format!("http://127.0.0.1:{}/", cli.port));
+                }
+                return;
+            }
         }
+    };
+
+    let (ready_tx, ready_rx) = std_mpsc::channel::<Result<Arc<AppState>, String>>();
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+    let host = cli.host.clone();
+    let port = cli.port;
+    let udp_port_opt = cli.udp_port;
+    let no_mdns = cli.no_mdns;
+    let no_tunnel = cli.no_tunnel;
+
+    let server_thread = std::thread::Builder::new()
+        .name("audiocast-runtime".to_string())
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("Failed to create Tokio runtime");
+
+            rt.block_on(async move {
+                let lan_ip = get_lan_ip();
+                let ts_ip = get_tailscale_ip();
+                let udp_port = udp_port_opt.unwrap_or(port);
+                let frontend_dir = locate_frontend_dir();
+
+                let tcp_addr: SocketAddr = match format!("{host}:{port}").parse() {
+                    Ok(a) => a,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!("Invalid TCP address: {e}")));
+                        return;
+                    }
+                };
+                let udp_addr: SocketAddr = match format!("{host}:{udp_port}").parse() {
+                    Ok(a) => a,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!("Invalid UDP address: {e}")));
+                        return;
+                    }
+                };
+
+                let tcp_listener = match TcpListener::bind(tcp_addr).await {
+                    Ok(l) => l,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!("Failed to bind TCP {tcp_addr}: {e}")));
+                        return;
+                    }
+                };
+                let actual_port = tcp_listener.local_addr().unwrap().port();
+                let udp_socket = match UdpSocket::bind(udp_addr).await {
+                    Ok(s) => Arc::new(s),
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(format!("Failed to bind UDP {udp_addr}: {e}")));
+                        return;
+                    }
+                };
+                let actual_udp_port = udp_socket.local_addr().unwrap().port();
+
+                let audio = AudioEngine::new();
+                audio.start();
+                let media = Arc::new(MediaController::new());
+                let tunnel = PublicTunnel::new(actual_port);
+                if !no_tunnel && PublicTunnel::is_available() {
+                    if let Err(e) = tunnel.start() {
+                        warn!("External 5G tunnel could not start automatically: {e}");
+                    }
+                }
+
+                let state = AppState::new(
+                    lan_ip.clone(),
+                    actual_port,
+                    actual_udp_port,
+                    frontend_dir,
+                    Arc::clone(&audio),
+                    media,
+                    Arc::clone(&tunnel),
+                );
+
+                let mut mdns = if no_mdns {
+                    None
+                } else {
+                    Some(MdnsAdvertiser::start(&lan_ip, actual_port, actual_udp_port))
+                };
+
+                run_background_tasks(Arc::clone(&state), Arc::clone(&udp_socket)).await;
+
+                info!(
+                    "MyAudioCast ready | Dashboard: http://127.0.0.1:{actual_port}/ | LAN: {lan_ip} | TS: {:?} | UDP: {actual_udp_port}",
+                    ts_ip
+                );
+
+                let _ = ready_tx.send(Ok(Arc::clone(&state)));
+
+                let router = build_router(Arc::clone(&state));
+                let shutdown = async {
+                    tokio::select! {
+                        _ = shutdown_rx => {}
+                        _ = tokio::signal::ctrl_c() => {}
+                    }
+                    info!("Shutting down MyAudioCast...");
+                };
+
+                if let Err(e) = axum::serve(
+                    tcp_listener,
+                    router.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .tcp_nodelay(true)
+                .with_graceful_shutdown(shutdown)
+                .await
+                {
+                    warn!("HTTP server exited with error: {e}");
+                }
+
+                tunnel.stop();
+                if let Some(ref mut adv) = mdns {
+                    adv.stop();
+                }
+                audio.stop();
+            });
+        })
+        .expect("Failed to spawn server thread");
+
+    let state = match ready_rx.recv() {
+        Ok(Ok(st)) => st,
+        Ok(Err(err)) => {
+            warn!("MyAudioCast startup failed: {err}");
+            let _ = server_thread.join();
+            return;
+        }
+        Err(_) => {
+            let _ = server_thread.join();
+            return;
+        }
+    };
+
+    if !cli.minimized {
+        tray::open_dashboard_window(&format!("http://127.0.0.1:{}/", state.port));
     }
 
-    let state = AppState::new(
-        lan_ip.clone(),
-        actual_port,
-        actual_udp_port,
-        frontend_dir,
-        Arc::clone(&audio),
-        media,
-        Arc::clone(&tunnel),
-    );
-
-    let mut mdns = if cli.no_mdns {
-        None
+    #[cfg(windows)]
+    if !cli.no_tray {
+        tray::run_tray_loop(state, shutdown_tx);
     } else {
-        Some(MdnsAdvertiser::start(&lan_ip, actual_port, actual_udp_port))
-    };
-
-    run_background_tasks(Arc::clone(&state), Arc::clone(&udp_socket)).await;
-
-    let dash_url = format!("http://127.0.0.1:{actual_port}/");
-    let recv_url = format!("http://{lan_ip}:{actual_port}/receiver");
-
-    println!();
-    println!("============================================================");
-    println!("  MyAudioCast Ready (Native Rust + LAN / Tailscale / 5G)");
-    println!("  PC Dashboard   : {dash_url}");
-    println!("  Wi-Fi Receiver : {recv_url}");
-    if let Some(ref ts) = ts_ip {
-        println!("  Tailscale IP   : http://{ts}:{actual_port}/receiver (App IP: {ts})");
-    }
-    if tunnel.is_enabled() {
-        println!("  5G Public URL  : Initializing Cloudflare Tunnel (check Dashboard)...");
-    }
-    println!("  UDP Audio Port : {actual_udp_port}");
-    println!("============================================================");
-    println!();
-
-    if !cli.no_browser {
-        open_browser(&dash_url);
+        let _ = server_thread.join();
+        return;
     }
 
-    let router = build_router(Arc::clone(&state));
-    let shutdown = async {
-        let _ = tokio::signal::ctrl_c().await;
-        info!("Shutting down MyAudioCast...");
-    };
+    #[cfg(not(windows))]
+    let _ = shutdown_tx;
 
-    axum::serve(
-        tcp_listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .tcp_nodelay(true)
-    .with_graceful_shutdown(shutdown)
-    .await
-    .expect("Server error");
-
-    tunnel.stop();
-    if let Some(ref mut adv) = mdns {
-        adv.stop();
-    }
-    audio.stop();
+    let _ = server_thread.join();
 }

@@ -225,9 +225,11 @@ impl AppState {
             "channels": TARGET_CHANNELS,
             "codec": self.audio.codec().as_str(),
             "bitrate": self.audio.bitrate(),
+            "actual_kbps": (self.audio.actual_kbps() * 10.0).round() / 10.0,
             "frame_ms": self.audio.frame_ms(),
             "latency_mode": self.audio.latency_mode().as_str(),
             "streaming": self.audio.streaming(),
+            "autostart": crate::tray::is_autostart_enabled(),
             "device": {
                 "index": dev_idx,
                 "name": dev_name,
@@ -338,6 +340,10 @@ impl AppState {
                 } else {
                     self.tunnel.stop();
                 }
+            }
+            "autostart" => {
+                let enabled = data.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                crate::tray::set_autostart_enabled(enabled)?;
             }
             _ => {}
         }
@@ -487,16 +493,33 @@ pub async fn run_background_tasks(state: Arc<AppState>, udp_socket: Arc<UdpSocke
     }
 }
 
+fn embedded_asset(rel_path: &str) -> Option<&'static [u8]> {
+    match rel_path {
+        "dashboard.html" => Some(include_bytes!("../../frontend/dashboard.html")),
+        "receiver.html" => Some(include_bytes!("../../frontend/receiver.html")),
+        "manifest.json" => Some(include_bytes!("../../frontend/manifest.json")),
+        "static/dashboard.css" => Some(include_bytes!("../../frontend/static/dashboard.css")),
+        "static/dashboard.js" => Some(include_bytes!("../../frontend/static/dashboard.js")),
+        "static/receiver.css" => Some(include_bytes!("../../frontend/static/receiver.css")),
+        "static/receiver.js" => Some(include_bytes!("../../frontend/static/receiver.js")),
+        "static/opus-decoder.min.js" => Some(include_bytes!("../../frontend/static/opus-decoder.min.js")),
+        _ => None,
+    }
+}
+
 async fn serve_frontend_file(
     state: &AppState,
     rel_path: &str,
     content_type: &'static str,
 ) -> Response {
     let full = state.frontend_dir.join(rel_path);
-    match tokio::fs::read(&full).await {
-        Ok(bytes) => ([(header::CONTENT_TYPE, content_type)], bytes).into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, format!("Missing asset: {rel_path}")).into_response(),
+    if let Ok(bytes) = tokio::fs::read(&full).await {
+        return ([(header::CONTENT_TYPE, content_type)], bytes).into_response();
     }
+    if let Some(embedded) = embedded_asset(rel_path) {
+        return ([(header::CONTENT_TYPE, content_type)], embedded).into_response();
+    }
+    (StatusCode::NOT_FOUND, format!("Missing asset: {rel_path}")).into_response()
 }
 
 async fn handle_dashboard_html(State(state): State<Arc<AppState>>) -> Response {
@@ -519,26 +542,28 @@ async fn handle_static(
     if clean.contains("..") {
         return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
     }
+    let ctype = if clean.ends_with(".js") {
+        "application/javascript; charset=utf-8"
+    } else if clean.ends_with(".css") {
+        "text/css; charset=utf-8"
+    } else if clean.ends_with(".svg") {
+        "image/svg+xml"
+    } else if clean.ends_with(".png") {
+        "image/png"
+    } else if clean.ends_with(".json") {
+        "application/json"
+    } else {
+        "application/octet-stream"
+    };
     let full = state.frontend_dir.join("static").join(clean);
-    match tokio::fs::read(&full).await {
-        Ok(bytes) => {
-            let ctype = if clean.ends_with(".js") {
-                "application/javascript; charset=utf-8"
-            } else if clean.ends_with(".css") {
-                "text/css; charset=utf-8"
-            } else if clean.ends_with(".svg") {
-                "image/svg+xml"
-            } else if clean.ends_with(".png") {
-                "image/png"
-            } else if clean.ends_with(".json") {
-                "application/json"
-            } else {
-                "application/octet-stream"
-            };
-            ([(header::CONTENT_TYPE, ctype)], bytes).into_response()
-        }
-        Err(_) => (StatusCode::NOT_FOUND, "Not found").into_response(),
+    if let Ok(bytes) = tokio::fs::read(&full).await {
+        return ([(header::CONTENT_TYPE, ctype)], bytes).into_response();
     }
+    let rel = format!("static/{clean}");
+    if let Some(embedded) = embedded_asset(&rel) {
+        return ([(header::CONTENT_TYPE, ctype)], embedded).into_response();
+    }
+    (StatusCode::NOT_FOUND, "Not found").into_response()
 }
 
 async fn handle_status(State(state): State<Arc<AppState>>) -> Json<Value> {

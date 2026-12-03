@@ -1,9 +1,9 @@
 @echo off
-cd /d "%~dp0"
-if exist "%~dp0rust-backend\target\release\myaudiocast.exe" (
-    "%~dp0rust-backend\target\release\myaudiocast.exe" %*
+if exist "%~dp0MyAudioCast.exe" (
+    start "" "%~dp0MyAudioCast.exe" %*
+) else if exist "%~dp0rust-backend\target\release\myaudiocast.exe" (
+    start "" "%~dp0rust-backend\target\release\myaudiocast.exe" %*
 ) else (
-    echo [Error] myaudiocast.exe not found at rust-backend\target\release\myaudiocast.exe
-    echo Run: cd rust-backend ^&^& cargo build --release
+    echo [Error] MyAudioCast.exe not found.
+    pause
 )
-pause

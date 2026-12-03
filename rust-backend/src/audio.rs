@@ -100,6 +100,8 @@ pub struct AudioEngine {
     device_switch_version: Arc<AtomicU64>,
     streaming: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    tx_bytes_window: Arc<AtomicU64>,
+    actual_kbps_x10: Arc<AtomicU64>,
     levels: Arc<Mutex<(f32, f32)>>,
     wire_tx: broadcast::Sender<Bytes>,
     aac_tx: broadcast::Sender<Bytes>,
@@ -124,6 +126,8 @@ impl AudioEngine {
             device_switch_version: Arc::new(AtomicU64::new(1)),
             streaming: Arc::new(AtomicBool::new(true)),
             running: Arc::new(AtomicBool::new(false)),
+            tx_bytes_window: Arc::new(AtomicU64::new(0)),
+            actual_kbps_x10: Arc::new(AtomicU64::new(0)),
             levels: Arc::new(Mutex::new((0.0, 0.0))),
             wire_tx,
             aac_tx,
@@ -167,6 +171,11 @@ impl AudioEngine {
 
     pub fn levels(&self) -> (f32, f32) {
         *self.levels.lock()
+    }
+
+    /// Measured real-time encoded stream bitrate in kbps (0.0ms latency overhead).
+    pub fn actual_kbps(&self) -> f32 {
+        (self.actual_kbps_x10.load(Ordering::Relaxed) as f32) / 10.0
     }
 
     pub fn set_codec(&self, codec_str: &str) -> Result<Codec, String> {
@@ -221,6 +230,8 @@ impl AudioEngine {
         let device_switch_version = Arc::clone(&self.device_switch_version);
         let streaming = Arc::clone(&self.streaming);
         let running = Arc::clone(&self.running);
+        let tx_bytes_window = Arc::clone(&self.tx_bytes_window);
+        let actual_kbps_x10 = Arc::clone(&self.actual_kbps_x10);
         let levels = Arc::clone(&self.levels);
         let wire_tx = self.wire_tx.clone();
         let aac_tx = self.aac_tx.clone();
@@ -235,6 +246,8 @@ impl AudioEngine {
                     device_switch_version,
                     streaming,
                     running,
+                    tx_bytes_window,
+                    actual_kbps_x10,
                     levels,
                     wire_tx,
                     aac_tx,
@@ -659,6 +672,8 @@ fn capture_worker(
     device_switch_version: Arc<AtomicU64>,
     streaming: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    tx_bytes_window: Arc<AtomicU64>,
+    actual_kbps_x10: Arc<AtomicU64>,
     levels: Arc<Mutex<(f32, f32)>>,
     wire_tx: broadcast::Sender<Bytes>,
     aac_tx: broadcast::Sender<Bytes>,
@@ -699,6 +714,7 @@ fn capture_worker(
     let mut last_emit = Instant::now();
     let mut last_reopen_attempt = Instant::now();
     let mut last_default_check = Instant::now();
+    let mut last_bps_sample = Instant::now();
     let mut opus_out_buf = [0u8; 4000];
 
     while running.load(Ordering::Acquire) {
@@ -843,6 +859,8 @@ fn capture_worker(
         let is_streaming = streaming.load(Ordering::Acquire);
         if !is_streaming {
             ring.clear();
+            tx_bytes_window.store(0, Ordering::Relaxed);
+            actual_kbps_x10.store(0, Ordering::Relaxed);
             *levels.lock() = (0.0, 0.0);
             continue;
         }
@@ -859,6 +877,7 @@ fn capture_worker(
                 &mut prev_opus_payload,
                 &mut seq,
                 start_instant,
+                &tx_bytes_window,
                 &levels,
                 &wire_tx,
                 &aac_tx,
@@ -887,6 +906,7 @@ fn capture_worker(
                 &mut prev_opus_payload,
                 &mut seq,
                 start_instant,
+                &tx_bytes_window,
                 &levels,
                 &wire_tx,
                 &aac_tx,
@@ -894,6 +914,16 @@ fn capture_worker(
                 &hls,
             );
             last_emit = Instant::now();
+        }
+
+        let bps_elapsed = last_bps_sample.elapsed();
+        if bps_elapsed >= Duration::from_millis(500) {
+            let bytes = tx_bytes_window.swap(0, Ordering::Relaxed);
+            let ms = bps_elapsed.as_millis().max(1) as u64;
+            // (bytes * 8 bits) / (ms / 1000 s) / 1000 kbps * 10 = (bytes * 80) / ms
+            let kbps_x10 = (bytes.saturating_mul(80)) / ms;
+            actual_kbps_x10.store(kbps_x10, Ordering::Relaxed);
+            last_bps_sample = Instant::now();
         }
     }
 
@@ -914,6 +944,7 @@ fn emit_encoded_frame(
     prev_opus_payload: &mut Option<Vec<u8>>,
     seq: &mut u32,
     start_instant: Instant,
+    tx_bytes_window: &AtomicU64,
     levels: &Mutex<(f32, f32)>,
     wire_tx: &broadcast::Sender<Bytes>,
     aac_tx: &broadcast::Sender<Bytes>,
@@ -941,7 +972,9 @@ fn emit_encoded_frame(
                         let sample = (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
                         pcm.extend_from_slice(&sample.to_le_bytes());
                     }
-                    let _ = wire_tx.send(Bytes::from(pack_pcm_packet(*seq, ts_us, &pcm)));
+                    let wire = pack_pcm_packet(*seq, ts_us, &pcm);
+                    tx_bytes_window.fetch_add(wire.len() as u64, Ordering::Relaxed);
+                    let _ = wire_tx.send(Bytes::from(wire));
                 }
             }
             Codec::Opus => {
@@ -956,6 +989,7 @@ fn emit_encoded_frame(
                             prev_opus_payload.as_deref(),
                         );
                         *prev_opus_payload = Some(payload.to_vec());
+                        tx_bytes_window.fetch_add(wire.len() as u64, Ordering::Relaxed);
                         let _ = wire_tx.send(Bytes::from(wire));
                     }
                 }

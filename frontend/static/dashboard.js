@@ -72,8 +72,18 @@
   function renderState(s) {
     latestState = s;
     updateQrSection(s);
+    const kbps = Math.round(s.actual_kbps || 0);
     $("lan-ip-pill").textContent = s.tailscale_ip ? `${s.lan_ip} · TS ${s.tailscale_ip}` : `${s.lan_ip}:${s.port}`;
-    $("format-summary").textContent = `${s.sample_rate / 1000} kHz · ${s.frame_ms}ms · ${s.codec.toUpperCase()}`;
+    $("format-summary").textContent = `${s.sample_rate / 1000} kHz · ${s.frame_ms}ms · ${s.codec.toUpperCase()} · ${kbps} kbps`;
+    $("bitrate-badge").textContent = `${kbps} kbps`;
+
+    const autoBtn = $("autostart-btn");
+    if (autoBtn) {
+      const autoOn = Boolean(s.autostart);
+      autoBtn.textContent = autoOn ? "자동실행 켜짐" : "자동실행 꺼짐";
+      autoBtn.dataset.autostart = String(autoOn);
+      autoBtn.className = autoOn ? "btn btn-primary" : "btn btn-secondary";
+    }
 
     const streamBadge = $("stream-badge");
     const toggleBtn = $("toggle-stream-btn");
@@ -198,6 +208,13 @@
     const currently = $("toggle-stream-btn").dataset.streaming === "true";
     send({ type: "streaming", enabled: !currently });
   });
+
+  if ($("autostart-btn")) {
+    $("autostart-btn").addEventListener("click", () => {
+      const currently = $("autostart-btn").dataset.autostart === "true";
+      send({ type: "autostart", enabled: !currently });
+    });
+  }
 
   $("device-select").addEventListener("change", (e) => {
     send({ type: "device", index: Number(e.target.value) });

@@ -8,3 +8,5 @@ dist/
 ios/*.xcodeproj/
 .DS_Store
 rust-backend/target/
+*.exe
+server.log

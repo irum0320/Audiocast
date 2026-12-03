@@ -188,6 +188,7 @@ final class AudioCastClient: ObservableObject {
     @Published var packetCount: Int = 0
     @Published var fecCount: Int = 0
     @Published var underrunCount: Int = 0
+    @Published var receivedKbps: Int = 0
 
     private nonisolated let player = AudioPlayerEngine()
     private nonisolated let udpReceiver = UdpAudioReceiver()
@@ -507,6 +508,7 @@ final class AudioCastClient: ObservableObject {
         packetCount = 0
         fecCount = 0
         underrunCount = 0
+        receivedKbps = 0
         bufferedMs = 0
         udpActive = false
         tcpFallbackActive = false
@@ -552,6 +554,7 @@ final class AudioCastClient: ObservableObject {
         }
         player.stop()
         bufferedMs = 0
+        receivedKbps = 0
         outputLatencyMs = 0
         isSpatialAudioActive = false
         btPortLabel = ""
@@ -800,6 +803,7 @@ final class AudioCastClient: ObservableObject {
         packetCount = snap.packetCount
         fecCount = snap.fecCount
         underrunCount = snap.underrunCount
+        receivedKbps = snap.receivedKbps
         outputLatencyMs = snap.outputLatencyMs
         isBluetoothOutput = snap.isBluetooth
         isSpatialAudioActive = snap.isSpatialAudioActive

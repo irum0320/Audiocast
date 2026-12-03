@@ -7,6 +7,7 @@ struct AudioStats: Sendable {
     let packetCount: Int
     let fecCount: Int
     let underrunCount: Int
+    let receivedKbps: Int
     let outputLatencyMs: Int
     let isBluetooth: Bool
     let isSpatialAudioActive: Bool
@@ -298,6 +299,9 @@ final class AudioPlayerEngine: @unchecked Sendable {
     private var pendingRebuildWork: DispatchWorkItem?
     private var packetCount = 0
     private var fecCount = 0
+    private var rxBytesWindow = 0
+    private var currentRxKbps = 0
+    private var lastBitrateSampleAt = Date()
 
     private var interruptionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
@@ -519,6 +523,9 @@ final class AudioPlayerEngine: @unchecked Sendable {
             os_unfair_lock_lock(self.statsLock)
             self.packetCount = 0
             self.fecCount = 0
+            self.rxBytesWindow = 0
+            self.currentRxKbps = 0
+            self.lastBitrateSampleAt = Date()
             os_unfair_lock_unlock(self.statsLock)
 
             self.ring.clear()
@@ -600,6 +607,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
     }
 
     func enqueueRawData(_ data: Data) {
+        let wireBytes = data.count
         guard let packet = AudioPacket.parse(data) else { return }
         audioQueue.async { [weak self] in
             guard let self = self, self.isRunning, !self.isInterrupted else { return }
@@ -643,6 +651,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
 
             os_unfair_lock_lock(self.statsLock)
             self.packetCount += 1
+            self.rxBytesWindow += wireBytes
             if recovered {
                 self.fecCount += 1
             }
@@ -651,9 +660,17 @@ final class AudioPlayerEngine: @unchecked Sendable {
     }
 
     func snapshotStats() -> AudioStats {
+        let now = Date()
         os_unfair_lock_lock(statsLock)
         let pkts = packetCount
         let fec = fecCount
+        let elapsed = now.timeIntervalSince(lastBitrateSampleAt)
+        if elapsed >= 0.5 {
+            currentRxKbps = Int((Double(rxBytesWindow * 8) / (elapsed * 1000.0)).rounded())
+            rxBytesWindow = 0
+            lastBitrateSampleAt = now
+        }
+        let kbps = currentRxKbps
         os_unfair_lock_unlock(statsLock)
 
         let bufMetrics = ring.snapshotBufferMetrics()
@@ -681,6 +698,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
             packetCount: pkts,
             fecCount: fec,
             underrunCount: bufMetrics.underruns,
+            receivedKbps: kbps,
             outputLatencyMs: outMs,
             isBluetooth: isBT,
             isSpatialAudioActive: isSpatial,
