@@ -8,8 +8,15 @@ enum AudioCodec: String, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .opus: return "Opus (저지연+FEC)"
-        case .pcm: return "PCM 무손실"
+        case .opus: return "Opus"
+        case .pcm: return "무손실 PCM"
+        }
+    }
+
+    var detailName: String {
+        switch self {
+        case .opus: return "Opus (저지연 · 패킷 복구)"
+        case .pcm: return "PCM 무손실 (원음)"
         }
     }
 }
@@ -31,9 +38,9 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .game: return "반응속도 최우선"
-        case .auto: return "영상·일상 추천"
-        case .music: return "끊김 방지·외부망"
+        case .game: return "반응속도 최우선 (5ms 프레임 · 같은 Wi-Fi 권장)"
+        case .auto: return "영상·일상 균형 (10ms 프레임 · 기본 추천)"
+        case .music: return "끊김 방지 최우선 (20ms 프레임 · 외부망·5G 권장)"
         }
     }
 
@@ -55,17 +62,17 @@ enum LatencyMode: String, CaseIterable, Identifiable, Sendable {
 
     var targetBufferMs: Int {
         switch self {
-        case .game: return 8
-        case .auto: return 20
+        case .game: return 10
+        case .auto: return 22
         case .music: return 70
         }
     }
 
     var maxBufferMs: Int {
         switch self {
-        case .game: return 22
-        case .auto: return 45
-        case .music: return 120
+        case .game: return 28
+        case .auto: return 55
+        case .music: return 140
         }
     }
 }
@@ -78,15 +85,15 @@ enum BluetoothProfile: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .a2dpGame: return "고음질 + 게임모드"
-        case .lowLatencyHFP: return "초저지연 강제 (HFP)"
+        case .a2dpGame: return "고음질 (게임모드)"
+        case .lowLatencyHFP: return "초저지연 (HFP)"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .a2dpGame: return "스테레오 · 에어팟 게임모드"
-        case .lowLatencyHFP: return "~70ms · 모든 블루투스"
+        case .a2dpGame: return "스테레오 원음 유지 · 에어팟 iOS 게임모드 가속"
+        case .lowLatencyHFP: return "약 70ms 지연 · 통화용 모노 음질로 전환"
         }
     }
 }
@@ -99,15 +106,40 @@ enum AudioTransport: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .udp: return "UDP (초저지연)"
-        case .tcp: return "TCP (안정/외부)"
+        case .udp: return "UDP (저지연)"
+        case .tcp: return "TCP (안정)"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .udp: return "재전송 없음 · LAN 최적"
-        case .tcp: return "방화벽·외부망 호환"
+        case .udp: return "재전송 없는 실시간 전송 · 차단 시 TCP 자동 전환"
+        case .tcp: return "방화벽·외부망에서도 안정적인 WebSocket 전송"
+        }
+    }
+}
+
+enum ConnectionRoute: String, Sendable {
+    case lan
+    case tailscale
+    case tunnel
+    case direct
+
+    var label: String {
+        switch self {
+        case .lan: return "Wi-Fi"
+        case .tailscale: return "Tailscale"
+        case .tunnel: return "외부 5G"
+        case .direct: return "직접 연결"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .lan: return "wifi"
+        case .tailscale: return "lock.shield"
+        case .tunnel: return "globe"
+        case .direct: return "network"
         }
     }
 }

@@ -1,43 +1,101 @@
+import AVKit
 import SwiftUI
+import UIKit
+
+private struct AudioRoutePickerView: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .secondaryLabel
+        picker.activeTintColor = .systemBlue
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
 
 struct ContentView: View {
     @StateObject private var client = AudioCastClient()
     @StateObject private var bonjour = BonjourBrowser()
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var portInput: String = "8765"
     @State private var showScanner = false
+    @State private var showSettings = false
+    @State private var showConnectionEditor = false
 
-    private let bitrates = [64_000, 128_000, 192_000, 256_000, 320_000]
-    private let bg = Color(red: 8/255, green: 12/255, blue: 20/255)
-    private let cardBg = Color(red: 17/255, green: 24/255, blue: 39/255)
-    private let cyan = Color(red: 6/255, green: 182/255, blue: 212/255)
-    private let emerald = Color(red: 16/255, green: 185/255, blue: 129/255)
+    private var surfaceBg: Color { Color(uiColor: .systemGroupedBackground) }
+    private var cardBg: Color { Color(uiColor: .secondarySystemGroupedBackground) }
+    private var subtleFill: Color { Color(uiColor: .tertiarySystemFill) }
+
+    private var isUrlHost: Bool {
+        let lower = client.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.contains("://") || lower.contains(".trycloudflare.com")
+    }
+
+    private var shouldActivateGameMode: Bool {
+        client.isListening && client.isBluetoothOutput && client.btProfile == .a2dpGame
+    }
 
     var body: some View {
-        ZStack {
-            GameModeActivatorView()
-                .frame(width: 1, height: 1)
-                .allowsHitTesting(false)
+        NavigationStack {
+            ZStack {
+                GameModeActivatorView(isActive: shouldActivateGameMode)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
 
-            ScrollView {
-                VStack(spacing: 16) {
-                    headerView
-                    connectionCard
-                    listenHeroCard
-                    if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
-                        spatialWarningCard
+                ScrollView {
+                    VStack(spacing: 16) {
+                        playbackCard
+
+                        if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
+                            spatialAudioNotice
+                        }
+
+                        latencySection
+                        connectionSection
+
+                        if client.isListening {
+                            telemetryFooter
+                        }
                     }
-                    mediaControlCard
-                    qualityCard
-                    statsBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 28)
                 }
-                .padding(16)
+                .background(surfaceBg.ignoresSafeArea())
+            }
+            .navigationTitle("AudioCast")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    statusPill
+                }
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        showScanner = true
+                    } label: {
+                        Image(systemName: "qrcode.viewfinder")
+                    }
+                    .accessibilityLabel("QR 스캔")
+
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .accessibilityLabel("오디오 설정")
+                }
             }
         }
-        .background(bg.ignoresSafeArea())
         .onAppear {
             portInput = String(client.port)
             bonjour.startBrowsing()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                client.handleSceneActive()
+            }
         }
         .sheet(isPresented: $showScanner) {
             QRScannerView(
@@ -52,467 +110,458 @@ struct ContentView: View {
             )
             .ignoresSafeArea()
         }
-    }
-
-    private var headerView: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("MyAudioCast")
-                    .font(.title2.bold())
-                    .foregroundColor(.white)
-                Text(client.statusText)
-                    .font(.caption)
-                    .foregroundColor(client.isConnected ? emerald : .gray)
-                    .lineLimit(1)
-            }
-            Spacer()
-            Text("\(client.isUsingTunnel ? "WSS" : ((client.transport == .udp && !client.tcpFallbackActive) ? "UDP" : "TCP")) · \(client.codec == .pcm ? "PCM" : "OPUS \(client.bitrate / 1000)k")")
-                .font(.caption2.bold().monospaced())
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(cyan.opacity(0.18))
-                .foregroundColor(cyan)
-                .clipShape(Capsule())
+        .sheet(isPresented: $showSettings) {
+            SettingsSheetView(client: client)
         }
     }
 
-    private var connectionCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("PC 연결")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.gray)
-                Spacer()
-                Button {
-                    bonjour.refresh()
-                } label: {
-                    Label("재검색", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                }
-                .foregroundColor(cyan)
+    // MARK: - Top Status Indicator
 
-                Button {
-                    showScanner = true
-                } label: {
-                    Label("QR 스캔", systemImage: "qrcode.viewfinder")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(cyan.opacity(0.18))
-                        .clipShape(Capsule())
-                }
-                .foregroundColor(cyan)
-            }
-
-            if !bonjour.devices.isEmpty {
-                VStack(spacing: 8) {
-                    ForEach(bonjour.devices) { pc in
-                        Button {
-                            client.connect(host: pc.host, port: pc.port, autoListen: true)
-                            portInput = String(pc.port)
-                        } label: {
-                            HStack {
-                                Image(systemName: "desktopcomputer")
-                                    .foregroundColor(cyan)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(pc.name)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundColor(.white)
-                                    Text("\(pc.host):\(pc.port)")
-                                        .font(.caption2.monospaced())
-                                        .foregroundColor(.gray)
-                                }
-                                Spacer()
-                                Text("연결")
-                                    .font(.caption.bold())
-                                    .foregroundColor(cyan)
-                            }
-                            .padding(10)
-                            .background(Color.black.opacity(0.28))
-                            .cornerRadius(10)
-                        }
-                    }
-                }
-            }
-
-            if !client.savedLanEndpoint.isEmpty || !client.savedTailscaleEndpoint.isEmpty || !client.savedPublicUrl.isEmpty {
-                HStack(spacing: 6) {
-                    if !client.savedLanEndpoint.isEmpty {
-                        endpointPill(title: "🏠 Wi-Fi", target: client.savedLanEndpoint)
-                    }
-                    if !client.savedTailscaleEndpoint.isEmpty {
-                        endpointPill(title: "🔒 Tailscale", target: client.savedTailscaleEndpoint)
-                    }
-                    if !client.savedPublicUrl.isEmpty {
-                        endpointPill(title: "🌐 외부 5G", target: client.savedPublicUrl)
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                TextField("PC IP · Tailscale IP · 5G 터널 URL", text: $client.host)
-                    .keyboardType(.URL)
-                    .submitLabel(.go)
-                    .onSubmit {
-                        client.connect(host: client.host, port: Int(portInput) ?? 8765)
-                    }
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .padding(10)
-                    .background(Color.black.opacity(0.32))
-                    .cornerRadius(10)
-                    .font(.subheadline.monospaced())
-
-                TextField("포트", text: $portInput)
-                    .keyboardType(.numberPad)
-                    .frame(width: 72)
-                    .padding(10)
-                    .background(Color.black.opacity(0.32))
-                    .cornerRadius(10)
-                    .font(.subheadline.monospaced())
-
-                Button {
-                    if client.isConnected {
-                        client.disconnect()
-                    } else {
-                        client.connect(host: client.host, port: Int(portInput) ?? 8765)
-                    }
-                } label: {
-                    Text(client.isConnected ? "해제" : "연결")
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(client.isConnected ? Color.red.opacity(0.85) : cyan)
-                        .foregroundColor(client.isConnected ? .white : .black)
-                        .cornerRadius(10)
-                }
-            }
-        }
-        .padding(16)
-        .background(cardBg)
-        .cornerRadius(16)
-    }
-
-    private func endpointPill(title: String, target: String) -> some View {
-        Button {
-            client.connect(host: target, port: Int(portInput) ?? 8765, autoListen: true)
-        } label: {
-            Text(title)
-                .font(.caption2.bold())
+    private var statusPill: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(statusDotColor)
+                .frame(width: 8, height: 8)
+            Text(shortStatusLabel)
+                .font(.caption.weight(.medium))
+                .foregroundColor(.secondary)
                 .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(Color.black.opacity(0.32))
-                .foregroundColor(cyan)
-                .clipShape(Capsule())
         }
     }
 
-    private var transportStatusText: String {
-        if client.isUsingTunnel { return "WSS 외부 터널 활성" }
-        if client.transport == .udp {
-            if client.udpActive { return "UDP 연결 활성" }
-            if client.tcpFallbackActive { return "UDP 차단 → TCP 자동 전환" }
-            return "UDP 핸드셰이크 중..."
-        }
-        return "TCP WebSocket 활성"
+    private var statusDotColor: Color {
+        if client.isConnected { return .green }
+        if client.isConnecting || client.isReconnecting { return .orange }
+        return Color(uiColor: .tertiaryLabel)
     }
 
-    private var listenHeroCard: some View {
-        VStack(spacing: 14) {
+    private var shortStatusLabel: String {
+        if client.isConnected { return client.activeRoute.label }
+        if client.isReconnecting { return "재연결 중" }
+        if client.isConnecting { return "연결 중" }
+        return "오프라인"
+    }
+
+    // MARK: - Main Playback Card
+
+    private var playbackCard: some View {
+        VStack(spacing: 18) {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(client.isListening ? Color.accentColor.opacity(0.14) : subtleFill)
+                        .frame(width: 52, height: 52)
+                    Image(systemName: client.isListening ? "waveform" : "hifispeaker.fill")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(client.isListening ? .accentColor : .secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(primaryTitle)
+                        .font(.headline)
+                        .foregroundColor(.primary)
+                        .lineLimit(1)
+                    Text(primarySubtitle)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 8)
+
+                AudioRoutePickerView()
+                    .frame(width: 34, height: 34)
+            }
+
             Button {
-                client.toggleListening()
+                if client.isConnected {
+                    client.toggleListening()
+                } else {
+                    client.connect(host: client.host, port: Int(portInput) ?? 8765, autoListen: true)
+                }
             } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: client.isListening ? "stop.fill" : "play.fill")
-                    Text(client.isListening ? "수신 중 (탭하여 정지)" : "PC 오디오 듣기 (백그라운드 지원)")
-                        .fontWeight(.bold)
+                HStack(spacing: 8) {
+                    if client.isConnecting || client.isReconnecting {
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(0.85)
+                    } else {
+                        Image(systemName: client.isListening ? "stop.fill" : "play.fill")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Text(primaryButtonTitle)
+                        .font(.body.weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(
-                    LinearGradient(
-                        colors: client.isListening
-                            ? [Color.pink, Color.red]
-                            : [cyan, emerald],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .foregroundColor(client.isListening ? .white : .black)
-                .cornerRadius(14)
+                .frame(height: 48)
+                .background(primaryButtonColor)
+                .foregroundColor(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            .disabled(!client.isConnected)
-            .opacity(client.isConnected ? 1.0 : 0.5)
+            .disabled(!client.isConnected && client.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-            HStack(spacing: 10) {
-                Text("📱 폰 볼륨")
-                    .font(.caption)
-                    .foregroundColor(.gray)
-                Slider(value: $client.localVolume, in: 0...1)
-                    .tint(cyan)
-                Text("\(Int(client.localVolume * 100))%")
-                    .font(.caption.monospaced())
-                    .frame(width: 42, alignment: .trailing)
-            }
-        }
-        .padding(16)
-        .background(cardBg)
-        .cornerRadius(16)
-    }
-
-    private var spatialWarningCard: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(.orange)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("공간 음향(스테레오 공간화) 켜짐 감지")
-                    .font(.caption.bold())
-                    .foregroundColor(.orange)
-                Text("제어센터 → 볼륨 길게 누르기 → '스테레오 공간화'를 '끔'으로 바꾸면 블루투스 지연이 약 100~130ms 줄어듭니다.")
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.85))
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.14))
-        .cornerRadius(12)
-    }
-
-    private var mediaControlCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("PC 미디어 제어 (잠금화면·에어팟 연동)")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.gray)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(client.nowPlaying?.title.isEmpty == false ? (client.nowPlaying?.title ?? "") : "재생 중인 미디어 없음")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(client.nowPlaying?.artist.isEmpty == false ? (client.nowPlaying?.artist ?? "") : "-")
-                    .font(.caption)
-                    .foregroundColor(.gray)
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 12) {
-                mediaButton(icon: "backward.fill", action: "prev")
-                mediaButton(icon: "playpause.fill", action: "play_pause", primary: true)
-                mediaButton(icon: "forward.fill", action: "next")
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    client.togglePCMute()
-                } label: {
-                    Image(systemName: client.pcMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .frame(width: 34, height: 34)
-                        .background(Color.black.opacity(0.32))
-                        .cornerRadius(8)
-                        .foregroundColor(.white)
+            if client.isConnected {
+                HStack(spacing: 0) {
+                    mediaControlButton(icon: "backward.fill", action: "prev")
+                    mediaControlButton(icon: "playpause.fill", action: "play_pause", prominent: true)
+                    mediaControlButton(icon: "forward.fill", action: "next")
                 }
-                Slider(
-                    value: Binding(
-                        get: { Double(client.pcVolume) },
-                        set: { client.setPCVolume(Float($0)) }
-                    ),
-                    in: 0...1
-                )
-                .tint(cyan)
-                Text("\(Int(client.pcVolume * 100))%")
-                    .font(.caption.monospaced())
-                    .frame(width: 42, alignment: .trailing)
+                .padding(.vertical, 2)
+
+                Divider()
+
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Button {
+                            client.togglePCMute()
+                        } label: {
+                            Image(systemName: client.pcMuted ? "speaker.slash.fill" : "desktopcomputer")
+                                .font(.subheadline)
+                                .foregroundColor(client.pcMuted ? .red : .secondary)
+                                .frame(width: 24)
+                        }
+                        .accessibilityLabel("PC 음소거")
+
+                        Slider(
+                            value: Binding(
+                                get: { Double(client.pcVolume) },
+                                set: { client.setPCVolume(Float($0)) }
+                            ),
+                            in: 0...1
+                        )
+
+                        Text("\(Int(client.pcVolume * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .frame(width: 38, alignment: .trailing)
+                    }
+
+                    HStack(spacing: 10) {
+                        Image(systemName: "iphone")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .frame(width: 24)
+
+                        Slider(value: $client.localVolume, in: 0...1)
+
+                        Text("\(Int(client.localVolume * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                }
             }
         }
-        .padding(16)
+        .padding(18)
         .background(cardBg)
-        .cornerRadius(16)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func mediaButton(icon: String, action: String, primary: Bool = false) -> some View {
+    private var primaryTitle: String {
+        if let title = client.nowPlaying?.title, !title.isEmpty {
+            return title
+        }
+        return client.isConnected ? "PC 오디오" : "연결된 PC 없음"
+    }
+
+    private var primarySubtitle: String {
+        if let artist = client.nowPlaying?.artist, !artist.isEmpty {
+            return artist
+        }
+        if client.isListening {
+            if !client.routeName.isEmpty {
+                return "\(client.routeName) · \(client.codec.displayName)"
+            }
+            return "실시간 스트리밍 중 · \(client.codec.displayName)"
+        }
+        return client.statusText
+    }
+
+    private var primaryButtonTitle: String {
+        if client.isListening { return "수신 중지" }
+        if client.isReconnecting { return "재연결 중..." }
+        if client.isConnecting { return "연결 중..." }
+        if client.isConnected { return "PC 오디오 듣기" }
+        return "연결하고 듣기"
+    }
+
+    private var primaryButtonColor: Color {
+        if client.isListening { return .red }
+        return Color.accentColor
+    }
+
+    private func mediaControlButton(icon: String, action: String, prominent: Bool = false) -> some View {
         Button {
             client.sendMediaAction(action)
         } label: {
             Image(systemName: icon)
-                .font(.title3)
+                .font(prominent ? .title3.weight(.semibold) : .body.weight(.medium))
+                .foregroundColor(.primary)
                 .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .background(primary ? cyan.opacity(0.22) : Color.black.opacity(0.3))
-                .foregroundColor(primary ? cyan : .white)
-                .cornerRadius(10)
+                .frame(height: 40)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
-    private var qualityCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("음질 & 지연 모드")
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.gray)
+    // MARK: - Spatial Audio Contextual Notice
 
-            HStack(spacing: 8) {
-                ForEach(AudioCodec.allCases) { item in
-                    Button {
-                        client.setCodec(item)
-                    } label: {
-                        Text(item.displayName)
-                            .font(.caption.bold())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(client.codec == item ? cyan.opacity(0.22) : Color.black.opacity(0.3))
-                            .foregroundColor(client.codec == item ? cyan : .white)
-                            .cornerRadius(10)
-                    }
-                }
+    private var spatialAudioNotice: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.subheadline)
+                .foregroundColor(.orange)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("스테레오 공간화 켜짐")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.primary)
+                Text("제어센터 볼륨 길게 누르기에서 공간 음향을 끄면 블루투스 지연이 약 100ms 줄어듭니다.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
 
-            if client.codec == .opus {
-                HStack(spacing: 6) {
-                    ForEach(bitrates, id: \.self) { br in
-                        Button {
-                            client.setBitrate(br)
-                        } label: {
-                            Text("\(br / 1000)k")
-                                .font(.caption2.bold())
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 7)
-                                .background(client.bitrate == br ? cyan : Color.black.opacity(0.3))
-                                .foregroundColor(client.bitrate == br ? .black : .gray)
-                                .clipShape(Capsule())
-                        }
-                    }
-                }
-            }
+    // MARK: - Latency Mode Selector
 
-            HStack(spacing: 8) {
-                ForEach(LatencyMode.allCases) { mode in
-                    Button {
-                        client.setLatencyMode(mode)
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text(mode.title)
-                                .font(.caption.bold())
-                            Text(mode.subtitle)
-                                .font(.caption2)
-                                .foregroundColor(.gray)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(client.latencyMode == mode ? cyan.opacity(0.22) : Color.black.opacity(0.3))
-                        .foregroundColor(client.latencyMode == mode ? cyan : .white)
-                        .cornerRadius(10)
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("전송 프로토콜")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.gray)
-                    Spacer()
-                    if client.isListening {
-                        Text(transportStatusText)
-                            .font(.caption2.monospaced())
-                            .foregroundColor(client.transport == .udp && client.udpActive ? emerald : cyan)
-                    }
-                }
-                HStack(spacing: 8) {
-                    ForEach(AudioTransport.allCases) { mode in
-                        Button {
-                            client.setTransport(mode)
-                        } label: {
-                            VStack(spacing: 2) {
-                                Text(mode.title)
-                                    .font(.caption.bold())
-                                Text(mode.subtitle)
-                                    .font(.caption2)
-                                    .foregroundColor(.gray)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(client.transport == mode ? cyan.opacity(0.22) : Color.black.opacity(0.3))
-                            .foregroundColor(client.transport == mode ? cyan : .white)
-                            .cornerRadius(10)
-                        }
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("블루투스 지연 모드")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.gray)
-                    Spacer()
-                    if client.isBluetoothOutput {
-                        Text(client.btPortLabel == "HFP" ? "HFP 초저지연 활성" : "iOS 게임모드 가속")
-                            .font(.caption2.monospaced())
-                            .foregroundColor(emerald)
-                    }
-                }
-                HStack(spacing: 8) {
-                    ForEach(BluetoothProfile.allCases) { prof in
-                        Button {
-                            client.setBluetoothProfile(prof)
-                        } label: {
-                            VStack(spacing: 2) {
-                                Text(prof.title)
-                                    .font(.caption.bold())
-                                Text(prof.subtitle)
-                                    .font(.caption2)
-                                    .foregroundColor(.gray)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(client.btProfile == prof ? cyan.opacity(0.22) : Color.black.opacity(0.3))
-                            .foregroundColor(client.btProfile == prof ? cyan : .white)
-                            .cornerRadius(10)
-                        }
-                    }
-                }
-            }
-
-            Toggle(isOn: Binding(
-                get: { client.mixWithOthers },
-                set: { client.setMixWithOthers($0) }
+    private var latencySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("지연 모드", selection: Binding(
+                get: { client.latencyMode },
+                set: { client.setLatencyMode($0) }
             )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("다른 앱 소리와 함께 재생 (Mix)")
-                        .font(.caption.weight(.semibold))
-                    Text("끄면 잠금화면·에어팟 미디어 제어가 활성화됩니다")
-                        .font(.caption2)
-                        .foregroundColor(.gray)
+                ForEach(LatencyMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
                 }
             }
-            .tint(cyan)
+            .pickerStyle(.segmented)
+
+            Text(client.latencyMode.subtitle)
+                .font(.footnote)
+                .foregroundColor(.secondary)
+                .padding(.horizontal, 2)
         }
         .padding(16)
         .background(cardBg)
-        .cornerRadius(16)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private var statsBar: some View {
-        HStack {
-            statCell(title: "RTT", value: client.rttMs.map { "\($0)ms" } ?? "-")
-            statCell(title: "Buf", value: "\(client.bufferedMs)ms")
-            statCell(title: "Out", value: "\(client.outputLatencyMs)ms\(client.btPortLabel.isEmpty ? "" : " \(client.btPortLabel)")")
-            statCell(title: "FEC", value: "\(client.fecCount)")
+    // MARK: - Connection Section
+
+    private var connectionSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("PC 연결")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                if client.isConnected {
+                    Button(showConnectionEditor ? "접기" : "변경") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showConnectionEditor.toggle()
+                        }
+                    }
+                    .font(.subheadline)
+
+                    Button("해제", role: .destructive) {
+                        client.disconnect()
+                    }
+                    .font(.subheadline)
+                    .padding(.leading, 8)
+                } else {
+                    Button {
+                        bonjour.refresh()
+                    } label: {
+                        Label("주변 검색", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.medium))
+                    }
+                }
+            }
+
+            if client.isConnected && !showConnectionEditor {
+                HStack(spacing: 10) {
+                    Image(systemName: client.activeRoute.symbolName)
+                        .foregroundColor(.accentColor)
+                        .frame(width: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(client.host)
+                            .font(.subheadline.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("\(client.activeRoute.label) · \(activeTransportBadge)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+            } else {
+                if !bonjour.devices.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(bonjour.devices.enumerated()), id: \.element.id) { idx, pc in
+                            if idx > 0 {
+                                Divider().padding(.leading, 34)
+                            }
+                            Button {
+                                client.connect(host: pc.host, port: pc.port, autoListen: true)
+                                portInput = String(pc.port)
+                                showConnectionEditor = false
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "desktopcomputer")
+                                        .foregroundColor(.accentColor)
+                                        .frame(width: 22)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(pc.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundColor(.primary)
+                                        Text("\(pc.host):\(pc.port)")
+                                            .font(.caption.monospaced())
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(Color(uiColor: .tertiaryLabel))
+                                }
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .background(subtleFill.opacity(0.6))
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                if hasSavedRoutes {
+                    HStack(spacing: 8) {
+                        if !client.savedLanEndpoint.isEmpty {
+                            quickRouteButton(
+                                title: "Wi-Fi",
+                                symbol: "wifi",
+                                target: client.savedLanEndpoint,
+                                isSelected: client.isConnected && client.activeRoute == .lan
+                            )
+                        }
+                        if !client.savedTailscaleEndpoint.isEmpty {
+                            quickRouteButton(
+                                title: "Tailscale",
+                                symbol: "lock.shield",
+                                target: client.savedTailscaleEndpoint,
+                                isSelected: client.isConnected && client.activeRoute == .tailscale
+                            )
+                        }
+                        if !client.savedPublicUrl.isEmpty {
+                            quickRouteButton(
+                                title: "외부 5G",
+                                symbol: "globe",
+                                target: client.savedPublicUrl,
+                                isSelected: client.isConnected && client.activeRoute == .tunnel
+                            )
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("IP 또는 5G 터널 주소", text: $client.host)
+                        .keyboardType(.URL)
+                        .submitLabel(.go)
+                        .onSubmit {
+                            client.connect(host: client.host, port: Int(portInput) ?? 8765)
+                            showConnectionEditor = false
+                        }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.subheadline.monospaced())
+                        .padding(.horizontal, 12)
+                        .frame(height: 40)
+                        .background(subtleFill)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    if !isUrlHost {
+                        TextField("포트", text: $portInput)
+                            .keyboardType(.numberPad)
+                            .font(.subheadline.monospaced())
+                            .multilineTextAlignment(.center)
+                            .frame(width: 64, height: 40)
+                            .background(subtleFill)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    Button {
+                        client.connect(host: client.host, port: Int(portInput) ?? 8765)
+                        showConnectionEditor = false
+                    } label: {
+                        Text("연결")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(height: 40)
+                            .background(Color.accentColor)
+                            .foregroundColor(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
         }
-        .padding(12)
+        .padding(16)
         .background(cardBg)
-        .cornerRadius(14)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func statCell(title: String, value: String) -> some View {
-        VStack(spacing: 2) {
-            Text(title)
-                .font(.caption2)
-                .foregroundColor(.gray)
-            Text(value)
-                .font(.caption.bold().monospaced())
-                .foregroundColor(.white)
+    private var hasSavedRoutes: Bool {
+        !client.savedLanEndpoint.isEmpty
+            || !client.savedTailscaleEndpoint.isEmpty
+            || !client.savedPublicUrl.isEmpty
+    }
+
+    private func quickRouteButton(title: String, symbol: String, target: String, isSelected: Bool) -> some View {
+        Button {
+            client.connect(host: target, port: Int(portInput) ?? 8765, autoListen: true)
+            showConnectionEditor = false
+        } label: {
+            Label(title, systemImage: symbol)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(isSelected ? Color.accentColor.opacity(0.16) : subtleFill)
+                .foregroundColor(isSelected ? .accentColor : .primary)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Quiet Live Telemetry Footer
+
+    private var activeTransportBadge: String {
+        if client.isUsingTunnel { return "WSS" }
+        if client.transport == .udp {
+            if client.udpActive { return "UDP" }
+            if client.tcpFallbackActive { return "TCP(자동)" }
+            return "UDP 대기"
+        }
+        return "TCP"
+    }
+
+    private var telemetryFooter: some View {
+        HStack(spacing: 12) {
+            Text("RTT \(client.rttMs.map { "\($0)ms" } ?? "-")")
+            Text("·")
+            Text("버퍼 \(client.bufferedMs)ms")
+            Text("·")
+            Text("출력 \(client.outputLatencyMs)ms")
+            Text("·")
+            Text(activeTransportBadge)
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundColor(.secondary)
         .frame(maxWidth: .infinity)
+        .padding(.top, 2)
     }
 }

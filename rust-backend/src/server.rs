@@ -54,7 +54,9 @@ pub struct ReceiverClient {
     pub listening: bool,
     pub transport: ReceiverTransport,
     pub rtt_ms: Option<f64>,
-    pub tx: mpsc::Sender<Message>,
+    pub pause_on_disconnect: bool,
+    pub ctrl_tx: mpsc::Sender<Message>,
+    pub audio_tx: mpsc::Sender<Message>,
 }
 
 pub struct HttpClientInfo {
@@ -246,7 +248,7 @@ impl AppState {
         {
             let rx = self.receivers.lock();
             for c in rx.values() {
-                let _ = c.tx.try_send(raw.clone());
+                let _ = c.ctrl_tx.try_send(raw.clone());
             }
         }
         {
@@ -410,7 +412,7 @@ pub async fn run_background_tasks(state: Arc<AppState>, udp_socket: Arc<UdpSocke
                                         }
                                     }
                                     ReceiverTransport::Tcp => {
-                                        tcp_targets.push(c.tx.clone());
+                                        tcp_targets.push(c.audio_tx.clone());
                                     }
                                 }
                             }
@@ -442,8 +444,10 @@ pub async fn run_background_tasks(state: Arc<AppState>, udp_socket: Arc<UdpSocke
             loop {
                 interval.tick().await;
                 tick += 1;
-                if tick % 45 == 0 {
-                    *st.tailscale_ip.lock() = get_tailscale_ip();
+                if tick % 150 == 0 {
+                    if let Ok(ts) = tokio::task::spawn_blocking(get_tailscale_ip).await {
+                        *st.tailscale_ip.lock() = ts;
+                    }
                 }
                 if tick % 15 == 0 {
                     let np = st.media.get_now_playing().await;
@@ -710,7 +714,8 @@ async fn handle_ws_receiver(
 async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: SocketAddr) {
     let cid = Uuid::new_v4().simple().to_string()[..8].to_string();
     let (mut ws_sender, mut ws_receiver) = socket.split();
-    let (tx, mut rx) = mpsc::channel::<Message>(32);
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<Message>(32);
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Message>(16);
 
     {
         state.receivers.lock().insert(
@@ -721,7 +726,9 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
                 listening: false,
                 transport: ReceiverTransport::Tcp,
                 rtt_ms: None,
-                tx: tx.clone(),
+                pause_on_disconnect: false,
+                ctrl_tx: ctrl_tx.clone(),
+                audio_tx: audio_tx.clone(),
             },
         );
     }
@@ -746,12 +753,19 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
         "muted": state.media.get_volume_state().muted,
         "now_playing": state.now_playing_cache.lock().clone(),
     });
-    let _ = tx.send(Message::Text(welcome.to_string().into())).await;
+    let _ = ctrl_tx.try_send(Message::Text(welcome.to_string().into()));
 
     let writer = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if ws_sender.send(msg).await.is_err() {
-                break;
+        loop {
+            let next_msg = tokio::select! {
+                biased;
+                msg = ctrl_rx.recv() => msg,
+                msg = audio_rx.recv() => msg,
+            };
+            let Some(msg) = next_msg else { break };
+            match tokio::time::timeout(Duration::from_secs(5), ws_sender.send(msg)).await {
+                Ok(Ok(())) => {}
+                _ => break,
             }
         }
     });
@@ -770,9 +784,9 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
                         }
                     }
                     let ts = data.get("ts").cloned().unwrap_or(Value::Null);
-                    let _ = tx
-                        .send(Message::Text(json!({ "type": "pong", "ts": ts }).to_string().into()))
-                        .await;
+                    let _ = ctrl_tx.try_send(Message::Text(
+                        json!({ "type": "pong", "ts": ts }).to_string().into(),
+                    ));
                 } else if msg_type == "listen" {
                     let enabled = data.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                     let transport_opt = data
@@ -785,12 +799,16 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
                             client.transport = t;
                         }
                     }
+                } else if msg_type == "client_prefs" {
+                    if let Some(pause) = data.get("pause_on_disconnect").and_then(|v| v.as_bool()) {
+                        if let Some(client) = state.receivers.lock().get_mut(&cid) {
+                            client.pause_on_disconnect = pause;
+                        }
+                    }
                 } else if let Err(err) = state.apply_control_command(&data).await {
-                    let _ = tx
-                        .send(Message::Text(
-                            json!({ "type": "error", "message": err }).to_string().into(),
-                        ))
-                        .await;
+                    let _ = ctrl_tx.try_send(Message::Text(
+                        json!({ "type": "error", "message": err }).to_string().into(),
+                    ));
                 }
             }
             Message::Close(_) => break,
@@ -798,10 +816,32 @@ async fn serve_ws_receiver(socket: WebSocket, state: Arc<AppState>, addr: Socket
         }
     }
 
-    state.receivers.lock().remove(&cid);
+    let (should_pause, others_listening) = {
+        let mut rx = state.receivers.lock();
+        let removed = rx.remove(&cid);
+        let pause = removed
+            .as_ref()
+            .map(|c| c.pause_on_disconnect && c.listening)
+            .unwrap_or(false);
+        let others = rx.values().any(|c| c.listening);
+        (pause, others)
+    };
     state.udp_peers.lock().remove(&cid);
     writer.abort();
     info!("Receiver disconnected: {}", cid);
+
+    if should_pause && !others_listening {
+        let is_playing = state
+            .now_playing_cache
+            .lock()
+            .as_ref()
+            .map(|np| np.playing)
+            .unwrap_or(false);
+        if is_playing {
+            info!("Pausing PC media on receiver disconnect (pause_on_disconnect)");
+            state.media.send_media_action("pause").await;
+        }
+    }
 }
 
 async fn handle_ws_dashboard(

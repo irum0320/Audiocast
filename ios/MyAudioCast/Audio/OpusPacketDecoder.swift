@@ -1,15 +1,19 @@
 import AVFoundation
 import Foundation
 
-/// Decodes raw Opus frames (10ms or 20ms, 48kHz stereo) using Apple's built-in AudioToolbox Opus decoder.
+/// Decodes raw Opus frames (5ms, 10ms, or 20ms, 48kHz stereo) using Apple's built-in AudioToolbox Opus decoder.
+/// Reuses pre-allocated buffers to avoid per-frame CoreAudio heap allocations.
 final class OpusPacketDecoder {
     private var converter: AVAudioConverter?
     private var inputFormat: AVAudioFormat?
     private var outputFormat: AVAudioFormat?
+    private var reusableOutBuffer: AVAudioPCMBuffer?
+    private var reusableInBuffer: AVAudioCompressedBuffer?
+    private var inBufferMaxBytes: Int = 0
     private var currentSampleRate: Double = 0
     private var currentChannels: AVAudioChannelCount = 0
     private var currentFrameMs: Int = 0
-    private var framesPerPacket: AVAudioFrameCount = 960
+    private var framesPerPacket: AVAudioFrameCount = 480
 
     func configure(
         sampleRate: Double = 48000.0,
@@ -45,6 +49,8 @@ final class OpusPacketDecoder {
               let conv = AVAudioConverter(from: inFmt, to: outFmt)
         else {
             converter = nil
+            reusableOutBuffer = nil
+            reusableInBuffer = nil
             return
         }
 
@@ -55,6 +61,15 @@ final class OpusPacketDecoder {
         self.currentSampleRate = sampleRate
         self.currentChannels = channels
         self.currentFrameMs = frameMs
+
+        let outCap = max(fpp, 960) * 2
+        self.reusableOutBuffer = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: outCap)
+        self.inBufferMaxBytes = 1500
+        self.reusableInBuffer = AVAudioCompressedBuffer(
+            format: inFmt,
+            packetCapacity: 1,
+            maximumPacketSize: self.inBufferMaxBytes
+        )
     }
 
     func reset() {
@@ -97,21 +112,22 @@ final class OpusPacketDecoder {
 
         guard let converter = converter,
               let inputFormat = inputFormat,
-              let outputFormat = outputFormat
+              let outBuffer = reusableOutBuffer
         else {
             return nil
         }
 
-        let capacity = max(framesPerPacket, 960) * 2
-        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
-            return nil
+        if opusData.count > inBufferMaxBytes || reusableInBuffer == nil {
+            inBufferMaxBytes = max(opusData.count, 1500)
+            reusableInBuffer = AVAudioCompressedBuffer(
+                format: inputFormat,
+                packetCapacity: 1,
+                maximumPacketSize: inBufferMaxBytes
+            )
         }
+        guard let compressedBuffer = reusableInBuffer else { return nil }
 
-        let compressedBuffer = AVAudioCompressedBuffer(
-            format: inputFormat,
-            packetCapacity: 1,
-            maximumPacketSize: max(opusData.count, 1)
-        )
+        outBuffer.frameLength = 0
         compressedBuffer.packetCount = 1
         compressedBuffer.byteLength = UInt32(opusData.count)
 

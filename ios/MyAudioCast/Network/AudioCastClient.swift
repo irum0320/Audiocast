@@ -35,7 +35,6 @@ private final class UdpAudioReceiver: @unchecked Sendable {
                 guard let self = self, let conn = conn, self.connection === conn else { return }
                 if case .ready = state {
                     self.sendHello(on: conn)
-                    // Send quick warmup retries so Tailscale/WireGuard or NAT wakes up immediately
                     self.queue.asyncAfter(deadline: .now() + 0.25) { [weak self, weak conn] in
                         guard let self = self, let conn = conn, self.connection === conn, !self.didAck else { return }
                         self.sendHello(on: conn)
@@ -119,8 +118,7 @@ final class AudioCastClient: ObservableObject {
         let displayLabel: String
         let udpHost: String?
         let port: Int
-        let isTunnel: Bool
-        let isPrivateLAN: Bool
+        let route: ConnectionRoute
     }
 
     @Published var host: String {
@@ -141,10 +139,13 @@ final class AudioCastClient: ObservableObject {
     }
 
     @Published var isConnected = false
+    @Published var isConnecting = false
+    @Published var isReconnecting = false
     @Published var isListening = false
+    @Published var activeRoute: ConnectionRoute = .lan
     @Published var isUsingTunnel = false
     @Published var tcpFallbackActive = false
-    @Published var statusText = "연결할 PC를 선택하거나 QR을 스캔하세요"
+    @Published var statusText = "연결 대기 중"
 
     @Published var codec: AudioCodec = .opus
     @Published var bitrate: Int = 128_000
@@ -153,6 +154,17 @@ final class AudioCastClient: ObservableObject {
     @Published var transport: AudioTransport = .udp
     @Published var btProfile: BluetoothProfile = .a2dpGame
     @Published var mixWithOthers = false
+    @Published var autoReconnect = true {
+        didSet { UserDefaults.standard.set(autoReconnect, forKey: "auto_reconnect") }
+    }
+    @Published var pauseOnDisconnect = false {
+        didSet {
+            UserDefaults.standard.set(pauseOnDisconnect, forKey: "pause_on_disconnect")
+            if isConnected {
+                sendJSON(["type": "client_prefs", "pause_on_disconnect": pauseOnDisconnect])
+            }
+        }
+    }
 
     @Published var localVolume: Float = 1.0 {
         didSet { player.setLocalVolume(localVolume) }
@@ -167,13 +179,17 @@ final class AudioCastClient: ObservableObject {
     @Published var isBluetoothOutput: Bool = false
     @Published var isSpatialAudioActive: Bool = false
     @Published var btPortLabel: String = ""
+    @Published var routeName: String = ""
     @Published var udpActive: Bool = false
     @Published var packetCount: Int = 0
     @Published var fecCount: Int = 0
+    @Published var underrunCount: Int = 0
 
     private nonisolated let player = AudioPlayerEngine()
     private nonisolated let udpReceiver = UdpAudioReceiver()
     private let nowPlayingMgr = NowPlayingManager()
+    private let pathMonitor = NWPathMonitor()
+    private let pathQueue = DispatchQueue(label: "com.myaudiocast.netpath")
 
     private var urlSession: URLSession?
     private var wsTask: URLSessionWebSocketTask?
@@ -181,14 +197,21 @@ final class AudioCastClient: ObservableObject {
     private var statsTimer: Timer?
     private var connectTimeoutTimer: Timer?
     private var udpFallbackTimer: Timer?
+    private var reconnectTimer: Timer?
+    private var pathChangeDebounceTimer: Timer?
     private var pingStartTimes: [String: Date] = [:]
+    private var lastPongDate: Date = Date()
 
     private var clientId: String = ""
     private var udpPort: Int = 8765
     private var activeUdpHost: String?
     private var activeDisplayLabel: String = ""
     private var pendingAutoListen = false
+    private var shouldResumeListening = false
+    private var userInitiatedDisconnect = false
+    private var reconnectAttempt = 0
     private var fallbackQueue: [String] = []
+    private var lastPathSignature: String?
 
     init() {
         self.host = UserDefaults.standard.string(forKey: "last_host") ?? ""
@@ -197,6 +220,11 @@ final class AudioCastClient: ObservableObject {
         self.savedLanEndpoint = UserDefaults.standard.string(forKey: "saved_lan_ep") ?? ""
         self.savedTailscaleEndpoint = UserDefaults.standard.string(forKey: "saved_ts_ep") ?? ""
         self.savedPublicUrl = UserDefaults.standard.string(forKey: "saved_pub_url") ?? ""
+
+        if UserDefaults.standard.object(forKey: "auto_reconnect") != nil {
+            self.autoReconnect = UserDefaults.standard.bool(forKey: "auto_reconnect")
+        }
+        self.pauseOnDisconnect = UserDefaults.standard.bool(forKey: "pause_on_disconnect")
 
         if let savedTransport = UserDefaults.standard.string(forKey: "audio_transport"),
            let parsed = AudioTransport(rawValue: savedTransport) {
@@ -212,9 +240,68 @@ final class AudioCastClient: ObservableObject {
                 self?.sendMediaAction(action)
             }
         }
+
+        startPathMonitor()
+    }
+
+    deinit {
+        pathMonitor.cancel()
+    }
+
+    private func startPathMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let sig = "\(path.status)-\(path.usesInterfaceType(.wifi))-\(path.usesInterfaceType(.cellular))"
+            let isSatisfied = (path.status == .satisfied)
+            let hasWifi = path.usesInterfaceType(.wifi)
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                guard self.lastPathSignature != nil else {
+                    self.lastPathSignature = sig
+                    return
+                }
+                guard self.lastPathSignature != sig else { return }
+                self.lastPathSignature = sig
+                self.handleNetworkPathChange(isSatisfied: isSatisfied, hasWifi: hasWifi)
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
+    }
+
+    private func handleNetworkPathChange(isSatisfied: Bool, hasWifi: Bool) {
+        pathChangeDebounceTimer?.invalidate()
+        guard isSatisfied, !userInitiatedDisconnect, autoReconnect else { return }
+        pathChangeDebounceTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, !self.userInitiatedDisconnect else { return }
+                if self.isReconnecting {
+                    self.reconnectAttempt = 0
+                    self.triggerReconnectNow()
+                } else if self.isConnected && self.activeRoute == .lan && !hasWifi {
+                    // Switched from Wi-Fi to 5G cellular while connected to local LAN IP: failover immediately
+                    self.shouldResumeListening = self.isListening
+                    self.scheduleAutoReconnect(immediate: true, reason: "네트워크 전환 감지")
+                }
+            }
+        }
+    }
+
+    func handleSceneActive() {
+        guard !userInitiatedDisconnect else { return }
+        if isReconnecting {
+            reconnectAttempt = 0
+            triggerReconnectNow()
+        } else if isConnected {
+            sendPingNow()
+        }
     }
 
     func connect(host: String? = nil, port: Int? = nil, autoListen: Bool = false, allowFallback: Bool = true) {
+        userInitiatedDisconnect = false
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+        isReconnecting = false
+        reconnectAttempt = 0
+
         let targetRaw: String
         if let h = host?.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty {
             targetRaw = h
@@ -224,7 +311,7 @@ final class AudioCastClient: ObservableObject {
         let fallbackPort = (port != nil && port! > 0) ? port! : self.port
 
         guard !targetRaw.isEmpty else {
-            statusText = "PC 주소(Wi-Fi, Tailscale, 5G URL)를 입력하거나 QR을 스캔하세요"
+            statusText = "PC 주소를 입력하거나 QR을 스캔하세요"
             return
         }
 
@@ -240,22 +327,28 @@ final class AudioCastClient: ObservableObject {
         }
 
         pendingAutoListen = autoListen
+        if autoListen {
+            shouldResumeListening = true
+        }
         openEndpoint(resolved)
     }
 
     private func openEndpoint(_ resolved: ResolvedEndpoint) {
-        disconnect(stopAudio: false, clearFallback: false)
+        teardownSocket(stopAudio: false, clearFallback: false)
 
         self.host = resolved.displayHost
-        if !resolved.isTunnel {
+        if resolved.route != .tunnel {
             self.port = resolved.port
         }
-        self.isUsingTunnel = resolved.isTunnel
+        self.activeRoute = resolved.route
+        self.isUsingTunnel = (resolved.route == .tunnel)
         self.activeUdpHost = resolved.udpHost
         self.activeDisplayLabel = resolved.displayLabel
         self.tcpFallbackActive = false
+        self.isConnecting = true
+        self.lastPongDate = Date()
 
-        statusText = "\(resolved.displayLabel) 연결 중..."
+        statusText = "\(resolved.route.label) 연결 중..."
         let session = URLSession(configuration: .default)
         let task = session.webSocketTask(with: resolved.wsURL)
         self.urlSession = session
@@ -265,7 +358,7 @@ final class AudioCastClient: ObservableObject {
         receiveLoop(for: task)
         startPingTimer()
 
-        let timeoutSec: TimeInterval = (resolved.isPrivateLAN && !fallbackQueue.isEmpty) ? 2.2 : 5.5
+        let timeoutSec: TimeInterval = (resolved.route == .lan && !fallbackQueue.isEmpty) ? 2.2 : 5.5
         connectTimeoutTimer?.invalidate()
         connectTimeoutTimer = Timer.scheduledTimer(withTimeInterval: timeoutSec, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -277,11 +370,12 @@ final class AudioCastClient: ObservableObject {
 
     private func buildFallbackCandidates(excluding primary: ResolvedEndpoint) -> [String] {
         let rawList: [String]
-        if primary.isTunnel {
+        switch primary.route {
+        case .tunnel:
             rawList = [savedTailscaleEndpoint, savedLanEndpoint]
-        } else if primary.isPrivateLAN {
+        case .lan:
             rawList = [savedTailscaleEndpoint, savedPublicUrl]
-        } else {
+        case .tailscale, .direct:
             rawList = [savedPublicUrl, savedLanEndpoint]
         }
 
@@ -303,16 +397,66 @@ final class AudioCastClient: ObservableObject {
         while !fallbackQueue.isEmpty {
             let nextRaw = fallbackQueue.removeFirst()
             if let nextResolved = Self.resolveEndpoint(raw: nextRaw, fallbackPort: self.port) {
-                statusText = "주 경로 실패 → \(nextResolved.displayLabel) 자동 전환 중..."
+                statusText = "\(nextResolved.route.label) 경로로 전환 중..."
                 openEndpoint(nextResolved)
                 return
             }
         }
-        disconnect(stopAudio: true, clearFallback: true)
-        statusText = "연결 실패: \(reason)"
+
+        if autoReconnect && !userInitiatedDisconnect && shouldResumeListening {
+            scheduleAutoReconnect(immediate: false, reason: reason)
+        } else {
+            teardownSocket(stopAudio: true, clearFallback: true)
+            statusText = "연결 실패 · \(reason)"
+        }
     }
 
-    func disconnect(stopAudio: Bool = true, clearFallback: Bool = true) {
+    private func scheduleAutoReconnect(immediate: Bool, reason: String) {
+        teardownSocket(stopAudio: true, clearFallback: true)
+        guard autoReconnect, !userInitiatedDisconnect else {
+            statusText = "연결 끊김 · \(reason)"
+            return
+        }
+
+        isReconnecting = true
+        reconnectAttempt += 1
+        let delay: TimeInterval = immediate ? 0.4 : min(8.0, pow(1.8, Double(min(reconnectAttempt - 1, 4))))
+        statusText = "재연결 대기 중..."
+
+        reconnectTimer?.invalidate()
+        reconnectTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.triggerReconnectNow()
+            }
+        }
+    }
+
+    private func triggerReconnectNow() {
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+        guard !userInitiatedDisconnect, !isConnected else { return }
+        let target = !savedLanEndpoint.isEmpty ? savedLanEndpoint : host
+        guard !target.isEmpty else {
+            isReconnecting = false
+            return
+        }
+        connect(host: target, port: port, autoListen: shouldResumeListening, allowFallback: true)
+    }
+
+    func disconnect(stopAudio: Bool = true) {
+        userInitiatedDisconnect = true
+        shouldResumeListening = false
+        isReconnecting = false
+        reconnectAttempt = 0
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+        teardownSocket(stopAudio: stopAudio, clearFallback: true)
+        if stopAudio {
+            statusText = "연결 해제됨"
+        }
+    }
+
+    private func teardownSocket(stopAudio: Bool, clearFallback: Bool) {
         connectTimeoutTimer?.invalidate()
         connectTimeoutTimer = nil
         udpFallbackTimer?.invalidate()
@@ -321,6 +465,7 @@ final class AudioCastClient: ObservableObject {
         pingTimer = nil
         statsTimer?.invalidate()
         statsTimer = nil
+        pingStartTimes.removeAll()
         if clearFallback {
             fallbackQueue.removeAll()
         }
@@ -328,6 +473,7 @@ final class AudioCastClient: ObservableObject {
         udpActive = false
         tcpFallbackActive = false
         clientId = ""
+        isConnecting = false
 
         let oldTask = wsTask
         wsTask = nil
@@ -339,14 +485,13 @@ final class AudioCastClient: ObservableObject {
 
         isConnected = false
         if stopAudio {
-            stopListening()
-            statusText = "연결 종료됨"
+            stopListening(clearResumeIntent: false)
         }
     }
 
     func toggleListening() {
         if isListening {
-            stopListening()
+            stopListening(clearResumeIntent: true)
         } else {
             startListening()
         }
@@ -354,8 +499,10 @@ final class AudioCastClient: ObservableObject {
 
     func startListening() {
         guard isConnected else { return }
+        shouldResumeListening = true
         packetCount = 0
         fecCount = 0
+        underrunCount = 0
         bufferedMs = 0
         udpActive = false
         tcpFallbackActive = false
@@ -367,12 +514,12 @@ final class AudioCastClient: ObservableObject {
             latencyMode: latencyMode,
             btProfile: btProfile,
             mixWithOthers: mixWithOthers,
+            isTunnel: isUsingTunnel,
             volume: localVolume
         )
         isListening = true
 
         if isUsingTunnel {
-            // Cloudflare HTTPS/WSS tunnel carries audio reliably over WSS binary frames
             sendJSON(["type": "listen", "enabled": true, "transport": "tcp"])
         } else {
             startUdpIfNeeded()
@@ -384,7 +531,10 @@ final class AudioCastClient: ObservableObject {
         startStatsTimer()
     }
 
-    func stopListening() {
+    func stopListening(clearResumeIntent: Bool = true) {
+        if clearResumeIntent {
+            shouldResumeListening = false
+        }
         isListening = false
         udpFallbackTimer?.invalidate()
         udpFallbackTimer = nil
@@ -393,12 +543,15 @@ final class AudioCastClient: ObservableObject {
         udpReceiver.stop()
         udpActive = false
         tcpFallbackActive = false
-        sendJSON(["type": "listen", "enabled": false])
+        if isConnected {
+            sendJSON(["type": "listen", "enabled": false])
+        }
         player.stop()
         bufferedMs = 0
         outputLatencyMs = 0
         isSpatialAudioActive = false
         btPortLabel = ""
+        routeName = ""
         nowPlayingMgr.clear()
     }
 
@@ -473,7 +626,6 @@ final class AudioCastClient: ObservableObject {
                 self.udpReceiver.stop()
                 self.tcpFallbackActive = true
                 self.sendJSON(["type": "listen", "enabled": true, "transport": "tcp"])
-                self.statusText = "\(self.activeDisplayLabel) 연결됨 (UDP 차단 → TCP 자동 전환)"
             }
         }
     }
@@ -496,7 +648,8 @@ final class AudioCastClient: ObservableObject {
             frameMs: frameMs,
             latencyMode: mode,
             btProfile: btProfile,
-            mixWithOthers: mixWithOthers
+            mixWithOthers: mixWithOthers,
+            isTunnel: isUsingTunnel
         )
         sendJSON(["type": "latency_mode", "mode": mode.rawValue])
     }
@@ -508,7 +661,8 @@ final class AudioCastClient: ObservableObject {
             frameMs: frameMs,
             latencyMode: latencyMode,
             btProfile: profile,
-            mixWithOthers: mixWithOthers
+            mixWithOthers: mixWithOthers,
+            isTunnel: isUsingTunnel
         )
     }
 
@@ -518,7 +672,8 @@ final class AudioCastClient: ObservableObject {
             frameMs: frameMs,
             latencyMode: latencyMode,
             btProfile: btProfile,
-            mixWithOthers: mix
+            mixWithOthers: mix,
+            isTunnel: isUsingTunnel
         )
     }
 
@@ -604,6 +759,7 @@ final class AudioCastClient: ObservableObject {
     private func handleSocketFailure(_ error: Error) {
         let wasConnected = isConnected
         isConnected = false
+        isConnecting = false
         connectTimeoutTimer?.invalidate()
         connectTimeoutTimer = nil
 
@@ -612,10 +768,16 @@ final class AudioCastClient: ObservableObject {
             return
         }
 
-        statusText = "연결 끊김: \(error.localizedDescription)"
-        if isListening {
-            stopListening()
+        if wasConnected && autoReconnect && !userInitiatedDisconnect {
+            shouldResumeListening = isListening || shouldResumeListening
+            scheduleAutoReconnect(immediate: false, reason: error.localizedDescription)
+            return
         }
+
+        if isListening {
+            stopListening(clearResumeIntent: false)
+        }
+        statusText = "연결 끊김 · \(error.localizedDescription)"
     }
 
     private func startStatsTimer() {
@@ -633,10 +795,12 @@ final class AudioCastClient: ObservableObject {
         bufferedMs = snap.bufferedMs
         packetCount = snap.packetCount
         fecCount = snap.fecCount
+        underrunCount = snap.underrunCount
         outputLatencyMs = snap.outputLatencyMs
         isBluetoothOutput = snap.isBluetooth
         isSpatialAudioActive = snap.isSpatialAudioActive
         btPortLabel = snap.btPortLabel
+        routeName = snap.routeName
     }
 
     private func handleTextMessage(_ text: String) {
@@ -651,9 +815,15 @@ final class AudioCastClient: ObservableObject {
         case "welcome":
             connectTimeoutTimer?.invalidate()
             connectTimeoutTimer = nil
+            reconnectTimer?.invalidate()
+            reconnectTimer = nil
             fallbackQueue.removeAll()
             isConnected = true
-            statusText = "\(activeDisplayLabel) 연결됨"
+            isConnecting = false
+            isReconnecting = false
+            reconnectAttempt = 0
+            lastPongDate = Date()
+            statusText = "\(activeRoute.label) 연결됨"
 
             if let cid = json["client_id"] as? String {
                 clientId = cid
@@ -693,6 +863,9 @@ final class AudioCastClient: ObservableObject {
                 pcMuted = muted
             }
             parseNowPlaying(json["now_playing"])
+
+            sendJSON(["type": "client_prefs", "pause_on_disconnect": pauseOnDisconnect])
+
             if pendingAutoListen {
                 pendingAutoListen = false
                 if !isListening {
@@ -701,6 +874,7 @@ final class AudioCastClient: ObservableObject {
             }
 
         case "pong":
+            lastPongDate = Date()
             if let ts = json["ts"] as? String, let sent = pingStartTimes.removeValue(forKey: ts) {
                 rttMs = Int(Date().timeIntervalSince(sent) * 1000.0)
             }
@@ -718,7 +892,8 @@ final class AudioCastClient: ObservableObject {
                     frameMs: fms,
                     latencyMode: latencyMode,
                     btProfile: btProfile,
-                    mixWithOthers: mixWithOthers
+                    mixWithOthers: mixWithOthers,
+                    isTunnel: isUsingTunnel
                 )
             }
 
@@ -730,7 +905,8 @@ final class AudioCastClient: ObservableObject {
                     frameMs: frameMs,
                     latencyMode: mode,
                     btProfile: btProfile,
-                    mixWithOthers: mixWithOthers
+                    mixWithOthers: mixWithOthers,
+                    isTunnel: isUsingTunnel
                 )
             }
 
@@ -777,16 +953,33 @@ final class AudioCastClient: ObservableObject {
         pingTimer?.invalidate()
         pingTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self = self, self.isConnected else { return }
-                let id = UUID().uuidString
-                self.pingStartTimes[id] = Date()
-                var msg: [String: Any] = ["type": "ping", "ts": id]
-                if let rtt = self.rttMs {
-                    msg["rtt_ms"] = rtt
-                }
-                self.sendJSON(msg)
+                self?.pingTick()
             }
         }
+    }
+
+    private func pingTick() {
+        guard isConnected else { return }
+        let now = Date()
+        // Detect silently half-open sockets (e.g., Wi-Fi drop or carrier NAT timeout)
+        if now.timeIntervalSince(lastPongDate) > 7.5 {
+            shouldResumeListening = isListening || shouldResumeListening
+            scheduleAutoReconnect(immediate: true, reason: "서버 응답 없음")
+            return
+        }
+        pingStartTimes = pingStartTimes.filter { now.timeIntervalSince($0.value) < 10.0 }
+        sendPingNow()
+    }
+
+    private func sendPingNow() {
+        guard isConnected else { return }
+        let id = UUID().uuidString
+        pingStartTimes[id] = Date()
+        var msg: [String: Any] = ["type": "ping", "ts": id]
+        if let rtt = rttMs {
+            msg["rtt_ms"] = rtt
+        }
+        sendJSON(msg)
     }
 
     private func sendJSON(_ payload: [String: Any]) {
@@ -824,11 +1017,10 @@ final class AudioCastClient: ObservableObject {
             return ResolvedEndpoint(
                 wsURL: wsURL,
                 displayHost: displayHost,
-                displayLabel: "5G 터널 (\(h))",
+                displayLabel: h,
                 udpHost: nil,
                 port: fallbackPort,
-                isTunnel: true,
-                isPrivateLAN: false
+                route: .tunnel
             )
         }
 
@@ -850,8 +1042,7 @@ final class AudioCastClient: ObservableObject {
                 displayLabel: "\(h):\(p)",
                 udpHost: h,
                 port: p,
-                isTunnel: false,
-                isPrivateLAN: isPrivateLanIP(h)
+                route: classifyHostRoute(h)
             )
         }
 
@@ -878,21 +1069,26 @@ final class AudioCastClient: ObservableObject {
             displayLabel: "\(h):\(p)",
             udpHost: h,
             port: p,
-            isTunnel: false,
-            isPrivateLAN: isPrivateLanIP(h)
+            route: classifyHostRoute(h)
         )
     }
 
-    private static func isPrivateLanIP(_ host: String) -> Bool {
+    private static func classifyHostRoute(_ host: String) -> ConnectionRoute {
         if host.hasPrefix("192.168.") || host.hasPrefix("10.") {
-            return true
+            return .lan
         }
-        if host.hasPrefix("172.") {
-            let parts = host.split(separator: ".")
-            if parts.count == 4, let second = Int(parts[1]), (16...31).contains(second) {
-                return true
+        let parts = host.split(separator: ".")
+        if parts.count == 4, let a = Int(parts[0]), let b = Int(parts[1]) {
+            if a == 172 && (16...31).contains(b) {
+                return .lan
+            }
+            if a == 100 && (64...127).contains(b) {
+                return .tailscale
             }
         }
-        return false
+        if host.lowercased().hasSuffix(".ts.net") {
+            return .tailscale
+        }
+        return .direct
     }
 }

@@ -6,6 +6,7 @@ struct AudioStats: Sendable {
     let bufferedMs: Int
     let packetCount: Int
     let fecCount: Int
+    let underrunCount: Int
     let outputLatencyMs: Int
     let isBluetooth: Bool
     let isSpatialAudioActive: Bool
@@ -13,7 +14,7 @@ struct AudioStats: Sendable {
     let routeName: String
 }
 
-/// Lock-protected, real-time safe stereo ring buffer with adaptive drift rate matching.
+/// Lock-protected, real-time safe stereo ring buffer with adaptive jitter & drift control.
 private final class StereoRingBuffer: @unchecked Sendable {
     private let capacity = 32768
     private let mask = 32767
@@ -24,8 +25,14 @@ private final class StereoRingBuffer: @unchecked Sendable {
     private var writeCount: UInt64 = 0
     private var readPos: Double = 0.0
     private var primed = false
-    private var targetSamples: Int = 1440
-    private var maxSamples: Int = 2880
+
+    private var baseTargetSamples: Int = 1056
+    private var baseMaxSamples: Int = 2640
+    private var tunnelExtraSamples: Int = 0
+    private var dynamicExtraSamples: Int = 0
+    private var stableRendersSinceUnderrun: Int = 0
+    private var underrunTotal: Int = 0
+
     private var gain: Float = 1.0
     private var currentGain: Float = 1.0
     private var lastL: Float = 0.0
@@ -51,21 +58,34 @@ private final class StereoRingBuffer: @unchecked Sendable {
         lock.deallocate()
     }
 
+    private func effectiveTarget() -> Int {
+        baseTargetSamples + tunnelExtraSamples + dynamicExtraSamples
+    }
+
+    private func effectiveMax() -> Int {
+        let target = effectiveTarget()
+        return max(target + 960, baseMaxSamples + tunnelExtraSamples * 2 + dynamicExtraSamples * 2)
+    }
+
     func clear() {
         os_unfair_lock_lock(lock)
         writeCount = 0
         readPos = 0.0
         primed = false
+        dynamicExtraSamples = 0
+        stableRendersSinceUnderrun = 0
+        underrunTotal = 0
         lastL = 0.0
         lastR = 0.0
         fadeSamplesRemaining = 0
         os_unfair_lock_unlock(lock)
     }
 
-    func setTarget(targetMs: Int, maxMs: Int) {
+    func setTarget(targetMs: Int, maxMs: Int, isTunnel: Bool) {
         os_unfair_lock_lock(lock)
-        targetSamples = max(192, targetMs * 48)
-        maxSamples = max(targetSamples + 384, maxMs * 48)
+        baseTargetSamples = max(240, targetMs * 48)
+        baseMaxSamples = max(baseTargetSamples + 480, maxMs * 48)
+        tunnelExtraSamples = isTunnel ? (28 * 48) : 0
         os_unfair_lock_unlock(lock)
     }
 
@@ -76,11 +96,21 @@ private final class StereoRingBuffer: @unchecked Sendable {
         os_unfair_lock_unlock(lock)
     }
 
-    func bufferedMs() -> Int {
+    func snapshotBufferMetrics() -> (bufferedMs: Int, underruns: Int) {
         os_unfair_lock_lock(lock)
         let avail = max(0.0, Double(writeCount) - readPos)
+        let u = underrunTotal
         os_unfair_lock_unlock(lock)
-        return Int((avail / 48.0).rounded())
+        return (Int((avail / 48.0).rounded()), u)
+    }
+
+    private func rebaseIfNeededLocked() {
+        // Keep readPos small so Double maintains sub-sample precision even after days of playback
+        let rebaseBlock = UInt64(capacity * 4)
+        if readPos >= Double(rebaseBlock) && writeCount >= rebaseBlock {
+            readPos -= Double(rebaseBlock)
+            writeCount -= rebaseBlock
+        }
     }
 
     func write(left: UnsafePointer<Float>, right: UnsafePointer<Float>, count: Int) {
@@ -96,10 +126,11 @@ private final class StereoRingBuffer: @unchecked Sendable {
         writeCount = pos
         let maxSafe = Double(capacity - 1024)
         if Double(writeCount) - readPos > maxSafe {
-            readPos = Double(writeCount) - Double(targetSamples)
+            readPos = Double(writeCount) - Double(effectiveTarget())
             fadeTotalSamples = 32
             fadeSamplesRemaining = 32
         }
+        rebaseIfNeededLocked()
         os_unfair_lock_unlock(lock)
     }
 
@@ -123,10 +154,11 @@ private final class StereoRingBuffer: @unchecked Sendable {
         }
         let maxSafe = Double(capacity - 1024)
         if Double(writeCount) - readPos > maxSafe {
-            readPos = Double(writeCount) - Double(targetSamples)
+            readPos = Double(writeCount) - Double(effectiveTarget())
             fadeTotalSamples = 32
             fadeSamplesRemaining = 32
         }
+        rebaseIfNeededLocked()
         os_unfair_lock_unlock(lock)
     }
 
@@ -144,6 +176,8 @@ private final class StereoRingBuffer: @unchecked Sendable {
         }
 
         os_unfair_lock_lock(lock)
+        let targetSamples = effectiveTarget()
+        let maxSamples = effectiveMax()
         var avail = Double(writeCount) - readPos
 
         if !primed {
@@ -168,7 +202,7 @@ private final class StereoRingBuffer: @unchecked Sendable {
 
         let step: Double
         if avail > Double(targetSamples) + 240.0 {
-            step = min(1.02, 1.0 + ((avail - Double(targetSamples)) / 48000.0) * 0.35)
+            step = min(1.015, 1.0 + ((avail - Double(targetSamples)) / 48000.0) * 0.30)
         } else if avail < Double(targetSamples) * 0.5 && avail > 192.0 {
             step = 0.996
         } else {
@@ -178,6 +212,10 @@ private final class StereoRingBuffer: @unchecked Sendable {
         for i in 0..<frameCount {
             if Double(writeCount) - readPos < 2.0 {
                 primed = false
+                underrunTotal &+= 1
+                stableRendersSinceUnderrun = 0
+                // Gently expand jitter cushion on underrun (up to +40ms) to stop repetitive dropouts
+                dynamicExtraSamples = min(40 * 48, dynamicExtraSamples + 10 * 48)
                 for j in i..<frameCount {
                     lastL *= 0.92
                     lastR *= 0.92
@@ -211,6 +249,15 @@ private final class StereoRingBuffer: @unchecked Sendable {
             readPos += step
         }
 
+        // Slowly relax dynamic jitter cushion after sustained clean playback (~8s)
+        if dynamicExtraSamples > 0 {
+            stableRendersSinceUnderrun += frameCount
+            if stableRendersSinceUnderrun >= 48000 * 8 {
+                stableRendersSinceUnderrun = 0
+                dynamicExtraSamples = max(0, dynamicExtraSamples - 4 * 48)
+            }
+        }
+        rebaseIfNeededLocked()
         os_unfair_lock_unlock(lock)
     }
 }
@@ -227,17 +274,22 @@ final class AudioPlayerEngine: @unchecked Sendable {
     private let pcmFormat: AVAudioFormat
 
     private var isRunning = false
+    private var isInterrupted = false
+    private var isTunnelMode = false
     private var currentLatencyMode: LatencyMode = .auto
     private var currentBtProfile: BluetoothProfile = .a2dpGame
     private var currentFrameMs: Int = 10
     private var currentMixWithOthers = false
     private var lastSeq: UInt32?
+    private var lastEngineRecoveryAt: Date = .distantPast
+    private var pendingRebuildWork: DispatchWorkItem?
     private var packetCount = 0
     private var fecCount = 0
 
     private var interruptionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
     private var configChangeObserver: NSObjectProtocol?
+    private var mediaResetObserver: NSObjectProtocol?
 
     init() {
         let fmt = AVAudioFormat(
@@ -282,6 +334,9 @@ final class AudioPlayerEngine: @unchecked Sendable {
         if let obs = configChangeObserver {
             NotificationCenter.default.removeObserver(obs)
         }
+        if let obs = mediaResetObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         statsLock.deinitialize(count: 1)
         statsLock.deallocate()
     }
@@ -299,13 +354,22 @@ final class AudioPlayerEngine: @unchecked Sendable {
                   let type = AVAudioSession.InterruptionType(rawValue: typeVal)
             else { return }
             self.audioQueue.async {
-                if type == .ended && self.isRunning {
-                    self.configureSession(
-                        mixWithOthers: self.currentMixWithOthers,
-                        latencyMode: self.currentLatencyMode,
-                        btProfile: self.currentBtProfile
-                    )
-                    self.rebuildGraphAndStart()
+                if type == .began {
+                    self.isInterrupted = true
+                    if self.engine.isRunning {
+                        self.engine.pause()
+                    }
+                    self.ring.clear()
+                } else if type == .ended {
+                    self.isInterrupted = false
+                    if self.isRunning {
+                        self.configureSession(
+                            mixWithOthers: self.currentMixWithOthers,
+                            latencyMode: self.currentLatencyMode,
+                            btProfile: self.currentBtProfile
+                        )
+                        self.scheduleRebuild(delay: 0.05)
+                    }
                 }
             }
         }
@@ -314,18 +378,21 @@ final class AudioPlayerEngine: @unchecked Sendable {
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
             queue: nil
-        ) { [weak self] _ in
-            guard let self = self else { return }
+        ) { [weak self] note in
+            guard let self = self,
+                  let info = note.userInfo,
+                  let reasonVal = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal)
+            else { return }
+            // Ignore categoryChange/override to avoid recursive configureSession -> routeChange loops
+            guard reason == .newDeviceAvailable
+                || reason == .oldDeviceUnavailable
+                || reason == .routeConfigurationChange
+            else { return }
+
             self.audioQueue.async {
-                if self.isRunning {
-                    self.configureSession(
-                        mixWithOthers: self.currentMixWithOthers,
-                        latencyMode: self.currentLatencyMode,
-                        btProfile: self.currentBtProfile
-                    )
-                    if !self.engine.isRunning {
-                        self.rebuildGraphAndStart()
-                    }
+                if self.isRunning && !self.isInterrupted {
+                    self.scheduleRebuild(delay: 0.15)
                 }
             }
         }
@@ -337,21 +404,56 @@ final class AudioPlayerEngine: @unchecked Sendable {
         ) { [weak self] _ in
             guard let self = self else { return }
             self.audioQueue.async {
+                if self.isRunning && !self.isInterrupted {
+                    self.scheduleRebuild(delay: 0.12)
+                }
+            }
+        }
+
+        mediaResetObserver = nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.audioQueue.async {
+                self.isInterrupted = false
                 if self.isRunning {
-                    self.rebuildGraphAndStart()
+                    self.configureSession(
+                        mixWithOthers: self.currentMixWithOthers,
+                        latencyMode: self.currentLatencyMode,
+                        btProfile: self.currentBtProfile
+                    )
+                    self.rebuildGraphAndStart(reattach: true)
                 }
             }
         }
     }
 
-    private func rebuildGraphAndStart() {
+    private func scheduleRebuild(delay: TimeInterval) {
+        pendingRebuildWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isRunning, !self.isInterrupted else { return }
+            self.rebuildGraphAndStart(reattach: false)
+        }
+        pendingRebuildWork = work
+        audioQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func rebuildGraphAndStart(reattach: Bool) {
         if engine.isRunning {
             engine.stop()
+        }
+        if reattach {
+            if sourceNode.engine == nil {
+                engine.attach(sourceNode)
+            }
         }
         engine.disconnectNodeOutput(sourceNode)
         engine.connect(sourceNode, to: engine.mainMixerNode, format: pcmFormat)
         engine.prepare()
         try? engine.start()
+        lastEngineRecoveryAt = Date()
     }
 
     private func configureSession(
@@ -387,14 +489,18 @@ final class AudioPlayerEngine: @unchecked Sendable {
         latencyMode: LatencyMode,
         btProfile: BluetoothProfile,
         mixWithOthers: Bool,
+        isTunnel: Bool,
         volume: Float
     ) {
         audioQueue.async { [weak self] in
             guard let self = self else { return }
+            self.pendingRebuildWork?.cancel()
+            self.isInterrupted = false
             self.currentFrameMs = frameMs
             self.currentLatencyMode = latencyMode
             self.currentBtProfile = btProfile
             self.currentMixWithOthers = mixWithOthers
+            self.isTunnelMode = isTunnel
             self.lastSeq = nil
 
             os_unfair_lock_lock(self.statsLock)
@@ -403,7 +509,11 @@ final class AudioPlayerEngine: @unchecked Sendable {
             os_unfair_lock_unlock(self.statsLock)
 
             self.ring.clear()
-            self.ring.setTarget(targetMs: latencyMode.targetBufferMs, maxMs: latencyMode.maxBufferMs)
+            self.ring.setTarget(
+                targetMs: latencyMode.targetBufferMs,
+                maxMs: latencyMode.maxBufferMs,
+                isTunnel: isTunnel
+            )
             self.ring.setGain(volume)
 
             if self.engine.isRunning {
@@ -413,7 +523,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
             self.opusDecoder.configure(sampleRate: 48000.0, channels: 2, frameMs: frameMs)
             self.opusDecoder.reset()
 
-            self.rebuildGraphAndStart()
+            self.rebuildGraphAndStart(reattach: true)
             self.isRunning = true
         }
     }
@@ -421,7 +531,9 @@ final class AudioPlayerEngine: @unchecked Sendable {
     func stop() {
         audioQueue.async { [weak self] in
             guard let self = self else { return }
+            self.pendingRebuildWork?.cancel()
             self.isRunning = false
+            self.isInterrupted = false
             self.lastSeq = nil
             self.ring.clear()
             if self.engine.isRunning {
@@ -439,7 +551,8 @@ final class AudioPlayerEngine: @unchecked Sendable {
         frameMs: Int,
         latencyMode: LatencyMode,
         btProfile: BluetoothProfile,
-        mixWithOthers: Bool
+        mixWithOthers: Bool,
+        isTunnel: Bool
     ) {
         audioQueue.async { [weak self] in
             guard let self = self else { return }
@@ -451,9 +564,14 @@ final class AudioPlayerEngine: @unchecked Sendable {
             self.currentLatencyMode = latencyMode
             self.currentBtProfile = btProfile
             self.currentMixWithOthers = mixWithOthers
-            self.ring.setTarget(targetMs: latencyMode.targetBufferMs, maxMs: latencyMode.maxBufferMs)
+            self.isTunnelMode = isTunnel
+            self.ring.setTarget(
+                targetMs: latencyMode.targetBufferMs,
+                maxMs: latencyMode.maxBufferMs,
+                isTunnel: isTunnel
+            )
             self.opusDecoder.configure(sampleRate: 48000.0, channels: 2, frameMs: frameMs)
-            if self.isRunning && needsSession {
+            if self.isRunning && !self.isInterrupted && needsSession {
                 if profileChanged {
                     if self.engine.isRunning {
                         self.engine.stop()
@@ -462,7 +580,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
                 }
                 self.configureSession(mixWithOthers: mixWithOthers, latencyMode: latencyMode, btProfile: btProfile)
                 if profileChanged || !self.engine.isRunning {
-                    self.rebuildGraphAndStart()
+                    self.rebuildGraphAndStart(reattach: false)
                 }
             }
         }
@@ -471,12 +589,28 @@ final class AudioPlayerEngine: @unchecked Sendable {
     func enqueueRawData(_ data: Data) {
         guard let packet = AudioPacket.parse(data) else { return }
         audioQueue.async { [weak self] in
-            guard let self = self, self.isRunning else { return }
+            guard let self = self, self.isRunning, !self.isInterrupted else { return }
             if !self.engine.isRunning {
-                try? self.engine.start()
+                let now = Date()
+                if now.timeIntervalSince(self.lastEngineRecoveryAt) >= 1.5 {
+                    self.lastEngineRecoveryAt = now
+                    try? self.engine.start()
+                }
             }
 
-            let isGap = self.lastSeq.map { packet.seq > ($0 &+ 1) } ?? false
+            var isGap = false
+            if let prev = self.lastSeq {
+                let delta = Int32(bitPattern: packet.seq &- prev)
+                if delta <= 0 && delta > -500 {
+                    // Drop late / out-of-order / duplicate UDP packet so audio never double-echoes
+                    return
+                } else if delta > 500 || delta <= -500 {
+                    // Stream restarted or sequence jumped far: reset cleanly
+                    self.opusDecoder.reset()
+                } else if delta > 1 {
+                    isGap = true
+                }
+            }
             self.lastSeq = packet.seq
             var recovered = false
 
@@ -509,6 +643,7 @@ final class AudioPlayerEngine: @unchecked Sendable {
         let fec = fecCount
         os_unfair_lock_unlock(statsLock)
 
+        let bufMetrics = ring.snapshotBufferMetrics()
         let session = AVAudioSession.sharedInstance()
         let outMs = Int(((session.outputLatency + session.ioBufferDuration) * 1000.0).rounded())
         let outputs = session.currentRoute.outputs
@@ -529,9 +664,10 @@ final class AudioPlayerEngine: @unchecked Sendable {
         let routeName = outputs.first?.portName ?? ""
 
         return AudioStats(
-            bufferedMs: ring.bufferedMs(),
+            bufferedMs: bufMetrics.bufferedMs,
             packetCount: pkts,
             fecCount: fec,
+            underrunCount: bufMetrics.underruns,
             outputLatencyMs: outMs,
             isBluetooth: isBT,
             isSpatialAudioActive: isSpatial,

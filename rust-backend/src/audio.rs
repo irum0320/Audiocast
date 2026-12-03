@@ -384,7 +384,19 @@ struct OpenedLoopback {
     format: CaptureFormat,
     event: Option<EventHandleGuard>,
     index: usize,
+    device_id: String,
     name: String,
+}
+
+fn get_default_render_device_id() -> Option<String> {
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let dev = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .ok()?;
+        dev.GetId().ok()?.to_string().ok()
+    }
 }
 
 fn open_loopback(requested_index: Option<usize>) -> Result<OpenedLoopback, String> {
@@ -401,6 +413,14 @@ fn open_loopback(requested_index: Option<usize>) -> Result<OpenedLoopback, Strin
             .cloned()
             .or_else(|| devices.into_iter().next())
             .ok_or_else(|| "No active WASAPI render endpoint found".to_string())?
+    };
+
+    let device_id = unsafe {
+        device
+            .GetId()
+            .ok()
+            .and_then(|p| p.to_string().ok())
+            .unwrap_or_default()
     };
 
     unsafe {
@@ -492,6 +512,7 @@ fn open_loopback(requested_index: Option<usize>) -> Result<OpenedLoopback, Strin
             format: cap_fmt,
             event: event_guard,
             index: info.index,
+            device_id,
             name: info.name,
         })
     }
@@ -676,6 +697,8 @@ fn capture_worker(
     let mut seq: u32 = 0;
     let start_instant = Instant::now();
     let mut last_emit = Instant::now();
+    let mut last_reopen_attempt = Instant::now();
+    let mut last_default_check = Instant::now();
     let mut opus_out_buf = [0u8; 4000];
 
     while running.load(Ordering::Acquire) {
@@ -683,19 +706,45 @@ fn capture_worker(
         if ver != last_cfg_ver {
             last_cfg_ver = ver;
             let new_cfg = config.lock().clone();
-            if new_cfg.bitrate != cur_cfg.bitrate || new_cfg.codec != cur_cfg.codec {
-                opus_enc.bitrate_bps = clamp_bitrate(new_cfg.bitrate);
+            if new_cfg.codec != cur_cfg.codec || new_cfg.latency_mode != cur_cfg.latency_mode {
+                // Reset Opus encoder state cleanly when switching codec or frame size (matches AudioCast parity)
+                opus_enc = new_opus_encoder(new_cfg.bitrate);
                 prev_opus_payload = None;
-            }
-            if new_cfg.latency_mode != cur_cfg.latency_mode {
+            } else if new_cfg.bitrate != cur_cfg.bitrate {
+                opus_enc.bitrate_bps = clamp_bitrate(new_cfg.bitrate);
                 prev_opus_payload = None;
             }
             cur_cfg = new_cfg;
         }
 
+        let mut need_reopen = false;
         let dev_ver = device_switch_version.load(Ordering::Acquire);
         if dev_ver != last_dev_ver {
             last_dev_ver = dev_ver;
+            need_reopen = true;
+        }
+
+        // Auto-recover if loopback is None (device unplugged / RDP disconnect / wake from sleep)
+        if loopback.is_none() && last_reopen_attempt.elapsed() >= Duration::from_secs(1) {
+            need_reopen = true;
+        }
+
+        // When following Windows default output device, hot-switch if the system default changes
+        if !need_reopen && last_default_check.elapsed() >= Duration::from_secs(2) {
+            last_default_check = Instant::now();
+            let req_idx = config.lock().device_index;
+            if req_idx.is_none() {
+                if let (Some(ref lb), Some(def_id)) = (&loopback, get_default_render_device_id()) {
+                    if !def_id.is_empty() && def_id != lb.device_id {
+                        info!("Default Windows audio output changed; hot-switching WASAPI loopback");
+                        need_reopen = true;
+                    }
+                }
+            }
+        }
+
+        if need_reopen {
+            last_reopen_attempt = Instant::now();
             let req_idx = config.lock().device_index;
             if let Some(old) = loopback.take() {
                 unsafe {
@@ -703,7 +752,7 @@ fn capture_worker(
                 }
             }
             ring.clear();
-            match open_loopback(req_idx) {
+            match open_loopback(req_idx).or_else(|_| open_loopback(None)) {
                 Ok(lb) => {
                     resampler = LinearResampler::new(lb.format.sample_rate);
                     let mut guard = config.lock();
@@ -711,7 +760,7 @@ fn capture_worker(
                     guard.active_device_name = lb.name.clone();
                     loopback = Some(lb);
                 }
-                Err(e) => warn!("Switch device failed: {e}"),
+                Err(e) => warn!("Loopback open/reopen failed: {e}"),
             }
         }
 
@@ -719,6 +768,7 @@ fn capture_worker(
         let frame_samples = ((TARGET_SAMPLE_RATE * frame_ms) / 1000) as usize;
         let frame_floats = frame_samples * 2;
 
+        let mut device_invalidated = false;
         if let Some(ref lb) = loopback {
             if let Some(ref ev) = lb.event {
                 let wait_res = unsafe { WaitForSingleObject(ev.0, frame_ms) };
@@ -729,18 +779,26 @@ fn capture_worker(
 
             unsafe {
                 loop {
-                    let next_len = lb.capture.GetNextPacketSize().unwrap_or(0);
+                    let next_len = match lb.capture.GetNextPacketSize() {
+                        Ok(n) => n,
+                        Err(e) => {
+                            warn!("WASAPI GetNextPacketSize error ({e}); reopening loopback");
+                            device_invalidated = true;
+                            break;
+                        }
+                    };
                     if next_len == 0 {
                         break;
                     }
                     let mut data_ptr: *mut u8 = std::ptr::null_mut();
                     let mut num_frames = 0u32;
                     let mut flags = 0u32;
-                    if lb
+                    if let Err(e) = lb
                         .capture
                         .GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
-                        .is_err()
                     {
+                        warn!("WASAPI GetBuffer error ({e}); reopening loopback");
+                        device_invalidated = true;
                         break;
                     }
                     if num_frames > 0 {
@@ -762,6 +820,17 @@ fn capture_worker(
             }
         } else {
             thread::sleep(Duration::from_millis(frame_ms as u64));
+        }
+
+        if device_invalidated {
+            if let Some(old) = loopback.take() {
+                unsafe {
+                    let _ = old.client.Stop();
+                }
+            }
+            ring.clear();
+            last_reopen_attempt = Instant::now() - Duration::from_secs(2);
+            continue;
         }
 
         // Trim stale backlog above 15ms (or 2x frame) so latency never accumulates
