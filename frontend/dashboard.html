@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AudioCast — Wuxia Pixel Console</title>
-  <link rel="stylesheet" href="/static/dashboard.css" />
+  <title>AudioCast — Pixel Audio Console</title>
+  <link rel="stylesheet" href="/static/dashboard.css?v=18" />
 </head>
 <body>
   <div class="shell">
@@ -47,12 +47,31 @@
       </div>
       <div class="stage-footer-bar">
         <span id="stage-now-playing" class="hud-track">대기 중 · 캐릭터를 눌러보세요</span>
-        <button id="fx-test-btn" class="mini-fx-btn" title="연결 도트 이펙트 미리보기">FX</button>
+        <div class="stage-controls-right">
+          <div class="char-switcher" id="char-switcher" role="group" aria-label="캐릭터 선택">
+            <span class="sw-label">캐릭터</span>
+            <button class="char-btn" data-char="1" title="1: 백발 드레스">1</button>
+            <button class="char-btn active" data-char="2" title="2: 블랙 코트">2</button>
+            <button class="char-btn" data-char="3" title="3: 스트릿 캡">3</button>
+            <button class="char-btn" data-char="4" title="4: 적발 베레모">4</button>
+          </div>
+          <div class="bg-switcher" id="bg-switcher" role="group" aria-label="배경 선택">
+            <span class="sw-label">배경</span>
+            <button class="bg-btn active" data-bg="1" title="1: 사이버펑크 네온 거리">1</button>
+            <button class="bg-btn" data-bg="2" title="2: 신스웨이브 야경 빌딩">2</button>
+            <button class="bg-btn" data-bg="3" title="3: 고딕 붉은 달밤">3</button>
+            <button class="bg-btn" data-bg="4" title="4: 미드나잇 루프탑 야경">4</button>
+          </div>
+          <div class="stage-fx-btns">
+            <button id="fx-test-btn" class="mini-fx-btn" title="연결 이펙트 미리보기">연결 FX</button>
+            <button id="fx-off-btn" class="mini-fx-btn off" title="연결 해제 이펙트 미리보기">해제 FX</button>
+          </div>
+        </div>
       </div>
     </section>
 
     <main class="grid">
-      <!-- Left Column: Connection & Clients -->
+      <!-- Left Column: Connection & Media (Balanced Height!) -->
       <section class="col">
         <article class="card pixel-box">
           <div class="card-head">
@@ -75,22 +94,55 @@
             <button id="copy-url-btn" class="btn btn-gold">복사</button>
           </div>
           <p id="qr-hint" class="caption">
-            앱에서 QR을 한 번 스캔하면 Wi-Fi, Tailscale, 외부망 경로가 자동 저장됩니다.
+            QR 스캔 1회로 Wi-Fi · Tailscale · 외부망 자동 저장
           </p>
         </article>
 
-        <article class="card pixel-box">
+        <article class="card card-fill pixel-box">
           <div class="card-head">
-            <h2>연결된 수신기</h2>
-            <span id="lan-ip-pill" class="meta-mono">-</span>
+            <h2>PC 미디어 &amp; 볼륨</h2>
           </div>
-          <div id="clients-list" class="clients-list">
-            <p class="empty-msg">연결된 기기가 없습니다.</p>
+          <div class="now-playing">
+            <div class="np-meta">
+              <div id="np-title" class="np-title">재생 중인 미디어 없음</div>
+              <div id="np-artist" class="np-artist">대기 중</div>
+            </div>
+            <div class="media-btns">
+              <button class="icon-btn" data-media="prev" title="이전 곡" aria-label="이전 곡">
+                <svg width="14" height="14" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor">
+                  <rect x="3" y="3" width="2" height="10"/>
+                  <rect x="6" y="7" width="2" height="2"/>
+                  <rect x="8" y="5" width="2" height="6"/>
+                  <rect x="10" y="3" width="2" height="10"/>
+                </svg>
+              </button>
+              <button class="icon-btn primary" data-media="play_pause" title="재생/일시정지" aria-label="재생/일시정지">
+                <svg width="14" height="14" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor">
+                  <rect x="5" y="3" width="2" height="10"/>
+                  <rect x="7" y="4" width="2" height="8"/>
+                  <rect x="9" y="6" width="2" height="4"/>
+                  <rect x="11" y="7" width="1" height="2"/>
+                </svg>
+              </button>
+              <button class="icon-btn" data-media="next" title="다음 곡" aria-label="다음 곡">
+                <svg width="14" height="14" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor">
+                  <rect x="4" y="3" width="2" height="10"/>
+                  <rect x="6" y="5" width="2" height="6"/>
+                  <rect x="8" y="7" width="2" height="2"/>
+                  <rect x="11" y="3" width="2" height="10"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="vol-row">
+            <button id="mute-btn" class="icon-btn" title="음소거" aria-label="음소거"></button>
+            <input id="vol-slider" type="range" min="0" max="100" value="100" />
+            <span id="vol-label" class="meta-mono">100%</span>
           </div>
         </article>
       </section>
 
-      <!-- Right Column: Source, Audio Quality, Media Controls -->
+      <!-- Right Column: Source & Audio Quality (Matched Height!) -->
       <section class="col">
         <article class="card pixel-box">
           <div class="card-head">
@@ -115,12 +167,21 @@
 
           <div class="meters" aria-label="오디오 레벨">
             <div class="meter-row">
-              <span>L</span>
-              <div class="meter-track"><div id="meter-l" class="meter-fill"></div></div>
+              <span id="meter-ch-l" class="meter-ch">L</span>
+              <div class="meter-track">
+                <div id="meter-l" class="meter-fill"></div>
+                <div id="meter-peak-l" class="meter-peak"></div>
+              </div>
             </div>
             <div class="meter-row">
-              <span>R</span>
-              <div class="meter-track"><div id="meter-r" class="meter-fill"></div></div>
+              <span id="meter-ch-r" class="meter-ch">R</span>
+              <div class="meter-track">
+                <div id="meter-r" class="meter-fill"></div>
+                <div id="meter-peak-r" class="meter-peak"></div>
+              </div>
+            </div>
+            <div class="meter-scale" aria-hidden="true">
+              <span>-48</span><span>-24</span><span>-12</span><span>-6</span><span class="hot">0dB</span>
             </div>
           </div>
 
@@ -147,7 +208,7 @@
           </div>
         </article>
 
-        <article class="card pixel-box">
+        <article class="card card-fill pixel-box">
           <div class="card-head">
             <h2>음질 및 지연</h2>
           </div>
@@ -197,54 +258,22 @@
             </div>
           </div>
         </article>
-
-        <article class="card pixel-box">
-          <div class="card-head">
-            <h2>PC 미디어 &amp; 볼륨</h2>
-          </div>
-          <div class="now-playing">
-            <div class="np-meta">
-              <div id="np-title" class="np-title">재생 중인 미디어 없음</div>
-              <div id="np-artist" class="np-artist">대기 중</div>
-            </div>
-            <div class="media-btns">
-              <button class="icon-btn" data-media="prev" title="이전 곡" aria-label="이전 곡">
-                <svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor">
-                  <rect x="3" y="3" width="2" height="10"/>
-                  <rect x="6" y="7" width="2" height="2"/>
-                  <rect x="8" y="5" width="2" height="6"/>
-                  <rect x="10" y="3" width="2" height="10"/>
-                </svg>
-              </button>
-              <button class="icon-btn primary" data-media="play_pause" title="재생/일시정지" aria-label="재생/일시정지">
-                <svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor">
-                  <rect x="5" y="3" width="2" height="10"/>
-                  <rect x="7" y="4" width="2" height="8"/>
-                  <rect x="9" y="6" width="2" height="4"/>
-                  <rect x="11" y="7" width="1" height="2"/>
-                </svg>
-              </button>
-              <button class="icon-btn" data-media="next" title="다음 곡" aria-label="다음 곡">
-                <svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor">
-                  <rect x="4" y="3" width="2" height="10"/>
-                  <rect x="6" y="5" width="2" height="6"/>
-                  <rect x="8" y="7" width="2" height="2"/>
-                  <rect x="11" y="3" width="2" height="10"/>
-                </svg>
-              </button>
-            </div>
-          </div>
-          <div class="vol-row">
-            <button id="mute-btn" class="icon-btn" title="음소거" aria-label="음소거"></button>
-            <input id="vol-slider" type="range" min="0" max="100" value="100" />
-            <span id="vol-label" class="meta-mono">100%</span>
-          </div>
-        </article>
       </section>
+
+      <!-- Full-Width Bottom Bar: Connected Receivers (Zero Wrapping, Flush Edges!) -->
+      <article class="card clients-bar pixel-box">
+        <div class="clients-bar-inner">
+          <h2 class="clients-bar-title">연결된 수신기</h2>
+          <div id="clients-list" class="clients-list">
+            <p class="empty-msg">연결된 기기가 없습니다.</p>
+          </div>
+          <span id="lan-ip-pill" class="meta-mono clients-ip">-</span>
+        </div>
+      </article>
     </main>
   </div>
 
-  <script src="/static/pixel-stage.js"></script>
-  <script src="/static/dashboard.js"></script>
+  <script src="/static/pixel-stage.js?v=21"></script>
+  <script src="/static/dashboard.js?v=18"></script>
 </body>
 </html>

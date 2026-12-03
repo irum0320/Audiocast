@@ -11,6 +11,46 @@
   let prevClientCount = 0;
   let prevStreaming = null;
   let stage = null;
+  const meterPeak = { l: 0, r: 0, lHold: 0, rHold: 0 };
+  const meterSmooth = { l: 0, r: 0 };
+
+  function updateVuChannel(ch, raw) {
+    // Balanced Hi-Fi VU ballistics: crisp musical attack + smooth controlled decay (lively yet zero harsh flicker!)
+    const clamped = Math.max(0, Math.min(1, raw || 0));
+    const targetPct = clamped > 0.002 ? Math.min(100, Math.pow(clamped, 0.50) * 108) : 0;
+    const prev = meterSmooth[ch];
+    const coeff = targetPct > prev ? 0.58 : 0.22;
+    const smooth = prev + (targetPct - prev) * coeff;
+    meterSmooth[ch] = smooth < 0.6 ? 0 : smooth;
+    const pct = Math.round(meterSmooth[ch]);
+
+    const fillEl = $("meter-" + ch);
+    const peakEl = $("meter-peak-" + ch);
+    const chEl = $("meter-ch-" + ch);
+
+    if (fillEl) fillEl.style.setProperty("--lvl", `${pct}%`);
+
+    const holdKey = ch + "Hold";
+    if (pct >= meterPeak[ch]) {
+      meterPeak[ch] = pct;
+      meterPeak[holdKey] = 10;
+    } else if (meterPeak[holdKey] > 0) {
+      meterPeak[holdKey] -= 1;
+    } else {
+      meterPeak[ch] = Math.max(pct, meterPeak[ch] - 2.0);
+    }
+
+    const peakRound = Math.round(meterPeak[ch]);
+    if (peakEl) {
+      peakEl.style.setProperty("--peak", `${peakRound}%`);
+      peakEl.classList.toggle("visible", peakRound > 6 && peakRound > pct + 2);
+      peakEl.classList.toggle("hot", peakRound >= 84);
+    }
+    if (chEl) {
+      chEl.classList.toggle("active", pct > 4 && pct < 84);
+      chEl.classList.toggle("hot", pct >= 84);
+    }
+  }
 
   const SVG_VOL_ON = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="11" y="5" width="2" height="6"/><rect x="13" y="3" width="1" height="10"/></svg>`;
   const SVG_VOL_OFF = `<svg width="16" height="16" viewBox="0 0 16 16" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="3" height="4"/><rect x="5" y="4" width="2" height="8"/><rect x="7" y="2" width="2" height="12"/><rect x="10" y="5" width="2" height="2"/><rect x="12" y="7" width="2" height="2"/><rect x="14" y="5" width="1" height="2"/><rect x="10" y="9" width="2" height="2"/><rect x="14" y="9" width="1" height="2"/></svg>`;
@@ -32,6 +72,36 @@
       fxBtn.addEventListener("click", () => {
         if (stage) stage.celebrate();
         else if (window.PixelFX) window.PixelFX.triggerEdgeCascade("connect");
+      });
+    }
+    const fxOffBtn = $("fx-off-btn");
+    if (fxOffBtn) {
+      fxOffBtn.addEventListener("click", () => {
+        if (window.PixelFX) window.PixelFX.triggerDisconnect();
+      });
+    }
+    const charBtns = document.querySelectorAll("#char-switcher .char-btn");
+    if (charBtns.length) {
+      const activeId = stage ? stage.getCharacter() : "2";
+      charBtns.forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.char === activeId);
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.char;
+          if (stage) stage.setCharacter(id);
+          charBtns.forEach((b) => b.classList.toggle("active", b.dataset.char === id));
+        });
+      });
+    }
+    const bgBtns = document.querySelectorAll("#bg-switcher .bg-btn");
+    if (bgBtns.length) {
+      const activeBg = stage ? stage.getBackground() : "1";
+      bgBtns.forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.bg === activeBg);
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.bg;
+          if (stage) stage.setBackground(id);
+          bgBtns.forEach((b) => b.classList.toggle("active", b.dataset.bg === id));
+        });
       });
     }
   }
@@ -182,16 +252,16 @@
       });
       if (clientCount > prevClientCount || (prevStreaming === false && s.streaming === true)) {
         stage.celebrate();
+      } else if (clientCount < prevClientCount || (prevStreaming === true && s.streaming === false)) {
+        if (window.PixelFX) window.PixelFX.triggerDisconnect();
       }
     }
     prevClientCount = clientCount;
     prevStreaming = s.streaming;
 
-    // Meters
-    const lPct = Math.min(100, Math.round((s.levels?.[0] || 0) * 100));
-    const rPct = Math.min(100, Math.round((s.levels?.[1] || 0) * 100));
-    $("meter-l").style.width = `${lPct}%`;
-    $("meter-r").style.width = `${rPct}%`;
+    // Retro Hi-Fi Neon VU Meters with Peak-Hold LEDs
+    updateVuChannel("l", s.levels?.[0] || 0);
+    updateVuChannel("r", s.levels?.[1] || 0);
 
     // Codec & Bitrate
     document.querySelectorAll("#codec-group .choice-btn").forEach((btn) => {
@@ -215,6 +285,7 @@
     if (!draggingVol) {
       const pct = Math.round((s.volume ?? 1) * 100);
       $("vol-slider").value = pct;
+      $("vol-slider").style.setProperty("--val", `${pct}%`);
       $("vol-label").textContent = `${pct}%`;
     }
 
@@ -409,6 +480,7 @@
 
   $("vol-slider").addEventListener("input", (e) => {
     draggingVol = true;
+    e.target.style.setProperty("--val", `${e.target.value}%`);
     $("vol-label").textContent = `${e.target.value}%`;
   });
   $("vol-slider").addEventListener("change", (e) => {

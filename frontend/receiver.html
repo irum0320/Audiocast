@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#0f1221" />
   <link rel="manifest" href="/manifest.json" />
   <title>AudioCast Receiver</title>
-  <link rel="stylesheet" href="/static/receiver.css" />
+  <link rel="stylesheet" href="/static/receiver.css?v=15" />
 </head>
 <body>
   <div class="app">
@@ -31,8 +31,26 @@
         <span id="kbps-pill" class="hud-chip mint">0 kbps</span>
       </div>
       <div class="stage-track-overlay">
-        <div id="np-title" class="np-title">재생 중인 미디어 없음</div>
-        <div id="np-artist" class="np-artist">캐릭터를 탭해보세요</div>
+        <div class="stage-track-text">
+          <div id="np-title" class="np-title">재생 중인 미디어 없음</div>
+          <div id="np-artist" class="np-artist">캐릭터를 탭해보세요</div>
+        </div>
+        <div class="stage-switchers">
+          <div class="char-switcher" id="char-switcher" role="group" aria-label="캐릭터 선택">
+            <span class="sw-tag">캐</span>
+            <button class="char-btn" data-char="1" title="1: 백발 드레스">1</button>
+            <button class="char-btn active" data-char="2" title="2: 블랙 코트">2</button>
+            <button class="char-btn" data-char="3" title="3: 스트릿 캡">3</button>
+            <button class="char-btn" data-char="4" title="4: 적발 베레모">4</button>
+          </div>
+          <div class="bg-switcher" id="bg-switcher" role="group" aria-label="배경 선택">
+            <span class="sw-tag">배</span>
+            <button class="bg-btn active" data-bg="1" title="1: 사이버펑크">1</button>
+            <button class="bg-btn" data-bg="2" title="2: 신스웨이브">2</button>
+            <button class="bg-btn" data-bg="3" title="3: 고딕 달밤">3</button>
+            <button class="bg-btn" data-bg="4" title="4: 미드나잇">4</button>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -136,7 +154,7 @@
   <audio id="http-audio" playsinline preload="none" style="display:none"></audio>
 
   <script src="/static/opus-decoder.min.js"></script>
-  <script src="/static/pixel-stage.js"></script>
-  <script src="/static/receiver.js"></script>
+  <script src="/static/pixel-stage.js?v=21"></script>
+  <script src="/static/receiver.js?v=16"></script>
 </body>
 </html>

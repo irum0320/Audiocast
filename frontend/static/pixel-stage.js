@@ -2,23 +2,36 @@
   // 16-bit Pixel Art Goblin-World Stage + Ultra-Prismatic Screen-Edge Cascade FX Engine
   // Battery-friendly: auto-pauses when document is hidden; FX overlay stops RAF completely at 0 active FX.
 
+  // Octopath Traveler HD-2D Bardic Golden-Emerald-Lantern Palette!
   const PRISM = [
-    "#5EEAD4", // neon mint
-    "#38BDF8", // electric cyan
-    "#A78BFA", // arcane violet
-    "#F472B6", // prism pink
-    "#FB7185", // coral
-    "#FBBF24", // radiant gold
-    "#FEF08A", // starlight yellow
-    "#FFFDF7", // pure spark white
+    "#FBBF24", // lantern gold
+    "#FEF08A", // sunlit cream
+    "#FB923C", // warm sunset amber
+    "#34D399", // bard emerald
+    "#5EEAD4", // mint breeze
+    "#FFFDF7", // pure boost white
+  ];
+
+  // Twilight Nocturne Rest Palette (Disconnect)
+  const ICE_DISCONNECT = [
+    "#38BDF8", // twilight sky
+    "#7DD3FC", // frost mist
+    "#CBD5E1", // moonlight silver
+    "#60A5FA", // evening azure
+    "#93C5FD", // soft nocturne blue
+    "#E2E8F0", // starlight
   ];
 
   const PALETTE = {
     mint: "#5EEAD4",
     cyan: "#38BDF8",
+    ice: "#7DD3FC",
+    silver: "#E2E8F0",
     gold: "#FBBF24",
     goldBright: "#FEF08A",
+    crimson: "#F43F5E",
     coral: "#FB7185",
+    blush: "#FDA4AF",
     pink: "#F472B6",
     lavender: "#C4B5FD",
     white: "#FFFDF7",
@@ -44,6 +57,25 @@
     ".1.",
     "111",
     ".1.",
+  ];
+  const BITMAP_PETAL = [
+    ".11.",
+    "1111",
+    ".11.",
+  ];
+  const BITMAP_BLOSSOM = [
+    "..1..",
+    ".1.1.",
+    "1.1.1",
+    ".1.1.",
+    "..1..",
+  ];
+  const BITMAP_SNOW = [
+    "1.1.1",
+    ".111.",
+    "11.11",
+    ".111.",
+    "1.1.1",
   ];
   const BITMAP_NOTE = [
     "..111",
@@ -120,6 +152,9 @@
       this.rings = [];
       this.rectWaves = [];
       this.edgeCascades = [];
+      this.lightPillars = [];
+      this.flashAlpha = 0;
+      this.flashColor = PALETTE.blush;
       this.rafId = null;
       this.lastTime = 0;
       this.lastHoverSpark = 0;
@@ -287,10 +322,11 @@
       this.ensureRunning();
     }
 
-    // ULTRA-CODE STYLE FULL-SCREEN PERIMETER PRISM CASCADE ("화면 가장자리 촤라락!")
+    // ULTRA-CODE + MOUNT HUA PLUM BLOSSOM AWAKENING CASCADE ("연결: 매화폭풍 + 프리즘 + 빛기둥 / 해제: 청월 빙결 소멸")
     triggerEdgeCascade(intensity = "connect") {
       if (document.hidden) return;
-      const duration = intensity === "connect" ? 1.55 : 1.05;
+      const isDisconnect = intensity === "disconnect";
+      const duration = isDisconnect ? 1.35 : intensity === "connect" ? 1.75 : 1.1;
       this.edgeCascades.push({
         life: 0,
         maxLife: duration,
@@ -299,11 +335,92 @@
         hitBottomCorners: false,
         hitBottomMerge: false,
         intensity,
+        reverse: isDisconnect,
       });
 
-      // Immediate top-center prism burst to launch the cascade!
-      this.spawnEdgeBurst(this.w * 0.5, 2, 0, 1, 20);
+      if (isDisconnect) {
+        this.flashAlpha = 0.14;
+        this.flashColor = PALETTE.cyan;
+        this.spawnDisconnectBurst(this.w * 0.5, this.h - 2, 0, -1, 22);
+      } else {
+        // Octopath Traveler MAX BOOST + Golden Bardic Melody Cascade!
+        this.flashAlpha = 0.20;
+        this.flashColor = PALETTE.goldBright;
+        this.spawnEdgeBurst(this.w * 0.5, 2, 0, 1, 24);
+        this.spawnLightPillars();
+        this.spawnBardMelodyStorm(34);
+      }
       this.ensureRunning();
+    }
+
+    spawnLightPillars() {
+      // Warm Octopath golden god-ray pillars framing left & right screen edges
+      const xs = [0.04, 0.12, 0.88, 0.96, 0.25, 0.75];
+      const cols = [PALETTE.gold, "#FB923C", PALETTE.gold, "#FB923C", PALETTE.goldBright, PALETTE.mint];
+      for (let i = 0; i < xs.length; i++) {
+        this.lightPillars.push({
+          x: Math.round(this.w * xs[i]),
+          width: i < 4 ? 4 : 2,
+          life: -i * 0.04,
+          maxLife: 0.60 + (i % 2) * 0.14,
+          color: cols[i],
+        });
+      }
+    }
+
+    spawnBardMelodyStorm(count) {
+      // Flowing golden musical notes & sunlit HD-2D lantern sparks sweeping across the screen!
+      const melodyCols = [PALETTE.gold, PALETTE.goldBright, "#FB923C", "#34D399", PALETTE.white];
+      for (let i = 0; i < count; i++) {
+        const fromLeft = i % 2 === 0;
+        const startX = fromLeft ? -2 : this.w + 2;
+        const startY = this.h * (0.15 + Math.random() * 0.75);
+        const vx = (fromLeft ? 1 : -1) * (40 + Math.random() * 82);
+        const vy = -18 - Math.random() * 26;
+        this.particles.push({
+          x: startX,
+          y: startY,
+          vx,
+          vy,
+          gravity: 8,
+          sway: 2.8 + Math.random() * 3.0,
+          swayPhase: Math.random() * Math.PI * 2,
+          life: -(Math.random() * 0.45),
+          maxLife: 0.95 + Math.random() * 0.80,
+          size: 2,
+          color: melodyCols[i % melodyCols.length],
+          kind: i % 3 === 0 ? "note" : i % 3 === 1 ? "star" : "diamond",
+          trail: i % 2 === 0,
+        });
+      }
+    }
+
+    triggerDisconnect() {
+      this.triggerEdgeCascade("disconnect");
+    }
+
+    spawnDisconnectBurst(x, y, nx, ny, count) {
+      for (let i = 0; i < count; i++) {
+        const baseAngle = Math.atan2(ny, nx);
+        const a = baseAngle + (Math.random() - 0.5) * 1.9;
+        const speed = 14 + Math.random() * 46;
+        const r = Math.random();
+        this.particles.push({
+          x,
+          y,
+          vx: Math.cos(a) * speed,
+          vy: Math.sin(a) * speed - 6,
+          gravity: 26,
+          sway: 2.2,
+          swayPhase: Math.random() * Math.PI * 2,
+          life: 0,
+          maxLife: 0.62 + Math.random() * 0.72,
+          size: Math.random() < 0.6 ? 2 : 1,
+          color: ICE_DISCONNECT[i % ICE_DISCONNECT.length],
+          kind: r < 0.34 ? "snow" : r < 0.62 ? "diamond" : "px",
+          trail: Math.random() < 0.35,
+        });
+      }
     }
 
     // Map normalized perimeter progress u in [0, 1] along half-perimeter:
@@ -402,6 +519,8 @@
           this.rings.length = 0;
           this.rectWaves.length = 0;
           this.edgeCascades.length = 0;
+          this.lightPillars.length = 0;
+          this.flashAlpha = 0;
           this.ctx.clearRect(0, 0, this.w, this.h);
           this.rafId = null;
           return;
@@ -413,7 +532,9 @@
           this.particles.length > 0 ||
           this.rings.length > 0 ||
           this.rectWaves.length > 0 ||
-          this.edgeCascades.length > 0
+          this.edgeCascades.length > 0 ||
+          this.lightPillars.length > 0 ||
+          this.flashAlpha > 0.005
         ) {
           this.rafId = requestAnimationFrame(tick);
         } else {
@@ -428,7 +549,38 @@
       const ctx = this.ctx;
       ctx.clearRect(0, 0, this.w, this.h);
 
-      // 1. ULTRA-CODE PRISMATIC SCREEN-EDGE CASCADE
+      // 0. Subtle Translucent Pixel Rim Flash & Vertical Golden-Blossom Light Pillars
+      if (this.flashAlpha > 0.005) {
+        this.flashAlpha = Math.max(0, this.flashAlpha - dt * 0.72);
+        ctx.globalAlpha = this.flashAlpha;
+        drawPixelRectOutline(ctx, 0, 0, this.w, this.h, 6, this.flashColor);
+        ctx.globalAlpha = this.flashAlpha * 0.35;
+        ctx.fillStyle = this.flashColor;
+        ctx.fillRect(0, 0, this.w, this.h);
+        ctx.globalAlpha = 1;
+      }
+
+      for (let i = this.lightPillars.length - 1; i >= 0; i--) {
+        const lp = this.lightPillars[i];
+        lp.life += dt;
+        if (lp.life < 0) continue;
+        if (lp.life >= lp.maxLife) {
+          this.lightPillars.splice(i, 1);
+          continue;
+        }
+        const p = lp.life / lp.maxLife;
+        const env = p < 0.25 ? p / 0.25 : 1 - (p - 0.25) / 0.75;
+        const curW = Math.max(1, Math.round(lp.width * env));
+        ctx.globalAlpha = env * 0.55;
+        ctx.fillStyle = lp.color;
+        ctx.fillRect(lp.x - Math.floor(curW / 2), 0, curW, this.h);
+        ctx.globalAlpha = env * 0.85;
+        ctx.fillStyle = PALETTE.white;
+        ctx.fillRect(lp.x, 0, 1, this.h);
+      }
+      ctx.globalAlpha = 1;
+
+      // 1. ULTRA-CODE PRISMATIC SCREEN-EDGE CASCADE (Connect = Plum-Gold Prism, Disconnect = Ice-Moonlight Frost)
       for (let i = this.edgeCascades.length - 1; i >= 0; i--) {
         const c = this.edgeCascades[i];
         c.life += dt;
@@ -438,40 +590,57 @@
         }
 
         const p = c.life / c.maxLife;
-        // Lead sweep finishes racing perimeter at p = 0.68, then prism border shimmers & fades!
         const leadU = Math.min(1, p / 0.68);
         const trailU = Math.max(0, (p - 0.16) / 0.68);
         const fade = p < 0.72 ? 1 : Math.max(0, 1 - (p - 0.72) / 0.28);
+        const palette = c.reverse ? ICE_DISCONNECT : PRISM;
 
-        // Corner starburst milestones
         const hw = this.w * 0.5;
         const total = hw + this.h + hw;
         const uTopCorner = hw / total;
         const uBottomCorner = (hw + this.h) / total;
 
-        if (!c.hitTopCorners && leadU >= uTopCorner) {
-          c.hitTopCorners = true;
-          this.spawnEdgeBurst(2, 2, 1, 1, 18);
-          this.spawnEdgeBurst(this.w - 3, 2, -1, 1, 18);
-        }
-        if (!c.hitBottomCorners && leadU >= uBottomCorner) {
-          c.hitBottomCorners = true;
-          this.spawnEdgeBurst(2, this.h - 3, 1, -1, 18);
-          this.spawnEdgeBurst(this.w - 3, this.h - 3, -1, -1, 18);
-        }
-        if (!c.hitBottomMerge && leadU >= 0.99) {
-          c.hitBottomMerge = true;
-          this.spawnEdgeBurst(this.w * 0.5, this.h - 2, 0, -1, 26);
+        if (!c.reverse) {
+          if (!c.hitTopCorners && leadU >= uTopCorner) {
+            c.hitTopCorners = true;
+            this.spawnEdgeBurst(2, 2, 1, 1, 18);
+            this.spawnEdgeBurst(this.w - 3, 2, -1, 1, 18);
+          }
+          if (!c.hitBottomCorners && leadU >= uBottomCorner) {
+            c.hitBottomCorners = true;
+            this.spawnEdgeBurst(2, this.h - 3, 1, -1, 18);
+            this.spawnEdgeBurst(this.w - 3, this.h - 3, -1, -1, 18);
+          }
+          if (!c.hitBottomMerge && leadU >= 0.99) {
+            c.hitBottomMerge = true;
+            this.spawnEdgeBurst(this.w * 0.5, this.h - 2, 0, -1, 26);
+          }
+        } else {
+          // Reverse upward corner shatter milestones
+          if (!c.hitBottomCorners && leadU >= uTopCorner) {
+            c.hitBottomCorners = true;
+            this.spawnDisconnectBurst(2, this.h - 3, 1, -1, 14);
+            this.spawnDisconnectBurst(this.w - 3, this.h - 3, -1, -1, 14);
+          }
+          if (!c.hitTopCorners && leadU >= uBottomCorner) {
+            c.hitTopCorners = true;
+            this.spawnDisconnectBurst(2, 2, 1, 1, 14);
+            this.spawnDisconnectBurst(this.w - 3, 2, -1, 1, 14);
+          }
+          if (!c.hitBottomMerge && leadU >= 0.99) {
+            c.hitBottomMerge = true;
+            this.spawnDisconnectBurst(this.w * 0.5, 2, 0, 1, 18);
+          }
         }
 
-        // Continuous inward pixel sparkle spray from moving wave heads ("촤라락!")
         if (leadU < 1) {
-          c.emitAccum += dt * 75;
+          c.emitAccum += dt * (c.reverse ? 52 : 75);
           while (c.emitAccum >= 1) {
             c.emitAccum -= 1;
             for (const side of [-1, 1]) {
-              const pt = this.sampleHalfPerimeter(leadU, side);
-              const speed = 18 + Math.random() * 52;
+              const sampleU = c.reverse ? 1 - leadU : leadU;
+              const pt = this.sampleHalfPerimeter(sampleU, side);
+              const speed = c.reverse ? 12 + Math.random() * 34 : 18 + Math.random() * 52;
               const spread = (Math.random() - 0.5) * 1.3;
               const baseA = Math.atan2(pt.ny, pt.nx) + spread;
               const r = Math.random();
@@ -480,39 +649,37 @@
                 y: pt.y,
                 vx: Math.cos(baseA) * speed,
                 vy: Math.sin(baseA) * speed,
-                gravity: 10,
+                gravity: c.reverse ? 32 : 10,
                 life: 0,
-                maxLife: 0.36 + Math.random() * 0.44,
+                maxLife: 0.36 + Math.random() * 0.48,
                 size: Math.random() < 0.6 ? 2 : 1,
-                color: PRISM[Math.floor((c.life * 28 + Math.random() * 4)) % PRISM.length],
-                kind: r < 0.22 ? "star" : r < 0.42 ? "diamond" : r < 0.52 ? "note" : "px",
+                color: palette[Math.floor(c.life * 24 + Math.random() * 3) % palette.length],
+                kind: c.reverse ? (r < 0.32 ? "snow" : r < 0.6 ? "diamond" : "px") : r < 0.30 ? "note" : r < 0.58 ? "star" : r < 0.78 ? "diamond" : "px",
                 trail: Math.random() < 0.4,
               });
             }
           }
         }
 
-        // Draw chunky prismatic glowing pixel border along swept perimeter!
         const steps = 110;
         const colorShift = Math.floor(c.life * 24);
         for (const side of [-1, 1]) {
           for (let s = 0; s <= steps; s++) {
             const u = (s / steps) * leadU;
             if (u < trailU * 0.65) continue;
-            const pt = this.sampleHalfPerimeter(u, side);
+            const sampleU = c.reverse ? 1 - u : u;
+            const pt = this.sampleHalfPerimeter(sampleU, side);
             const distFromHead = Math.max(0, leadU - u);
             const isHead = distFromHead < 0.045 && leadU < 1;
-            const colIdx = (Math.floor(s * 0.35) + colorShift) % PRISM.length;
-            const col = isHead ? PALETTE.white : PRISM[colIdx];
+            const colIdx = (Math.floor(s * 0.35) + colorShift) % palette.length;
+            const col = isHead ? (c.reverse ? PALETTE.silver : PALETTE.white) : palette[colIdx];
 
-            // Outer vivid pixel rim (3px thick)
-            ctx.globalAlpha = fade * (isHead ? 1 : 0.88);
+            ctx.globalAlpha = fade * (isHead ? 1 : c.reverse ? 0.76 : 0.90);
             ctx.fillStyle = col;
             ctx.fillRect(Math.round(pt.x) - 1, Math.round(pt.y) - 1, 3, 3);
 
-            // Inner chromatic halo pixel step (ultra-code glow!)
-            ctx.globalAlpha = fade * (isHead ? 0.65 : 0.32);
-            ctx.fillStyle = PRISM[(colIdx + 1) % PRISM.length];
+            ctx.globalAlpha = fade * (isHead ? 0.55 : 0.30);
+            ctx.fillStyle = palette[(colIdx + 1) % palette.length];
             ctx.fillRect(
               Math.round(pt.x + pt.nx * 3) - 1,
               Math.round(pt.y + pt.ny * 3) - 1,
@@ -521,11 +688,17 @@
             );
           }
 
-          // Bright 7x7 pixel star flare riding on the wave head!
           if (leadU < 1) {
-            const head = this.sampleHalfPerimeter(leadU, side);
+            const head = this.sampleHalfPerimeter(c.reverse ? 1 - leadU : leadU, side);
             ctx.globalAlpha = 1;
-            drawBitmap(ctx, BITMAP_BIG_STAR, head.x - 3, head.y - 3, 1, PALETTE.white);
+            drawBitmap(
+              ctx,
+              c.reverse ? BITMAP_SNOW : BITMAP_BIG_STAR,
+              head.x - (c.reverse ? 2 : 3),
+              head.y - (c.reverse ? 2 : 3),
+              1,
+              c.reverse ? PALETTE.silver : PALETTE.white
+            );
           }
         }
         ctx.globalAlpha = 1;
@@ -568,10 +741,11 @@
         drawPixelRing(ctx, ring.x, ring.y, r, 1, ring.color);
       }
 
-      // 4. Particles (with crisp pixel comet tails)
+      // 4. Particles (with crisp pixel comet tails, plum petals, blossoms & ice snowflakes)
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
         p.life += dt;
+        if (p.life < 0) continue;
         if (p.life >= p.maxLife) {
           this.particles.splice(i, 1);
           continue;
@@ -579,8 +753,11 @@
         const prevX = p.x;
         const prevY = p.y;
         p.vy += p.gravity * dt;
-        p.vx *= 0.955;
+        p.vx *= 0.96;
         p.vy *= 0.975;
+        if (p.sway) {
+          p.x += Math.sin(p.life * p.sway + (p.swayPhase || 0)) * 18 * dt;
+        }
         p.x += p.vx * dt;
         p.y += p.vy * dt;
 
@@ -598,6 +775,12 @@
           drawBitmap(ctx, BITMAP_BIG_STAR, p.x - 3, p.y - 3, 1, p.color);
         } else if (p.kind === "star") {
           drawBitmap(ctx, BITMAP_STAR, p.x - 2, p.y - 2, 1, p.color);
+        } else if (p.kind === "blossom") {
+          drawBitmap(ctx, BITMAP_BLOSSOM, p.x - 2, p.y - 2, 1, p.color);
+        } else if (p.kind === "petal") {
+          drawBitmap(ctx, BITMAP_PETAL, p.x - 2, p.y - 1, 1, p.color);
+        } else if (p.kind === "snow") {
+          drawBitmap(ctx, BITMAP_SNOW, p.x - 2, p.y - 2, 1, p.color);
         } else if (p.kind === "diamond") {
           drawBitmap(ctx, BITMAP_DIAMOND, p.x - 1, p.y - 1, 1, p.color);
         } else if (p.kind === "note") {
@@ -624,11 +807,14 @@
 
       this.images = {};
       const assetList = [
-        ["bg", "/static/pixel/goblin_bg.png"],
-        ["idle", "/static/pixel/char_idle.png"],
-        ["walk", "/static/pixel/char_walk.png"],
-        ["dance", "/static/pixel/char_dance.png"],
-        ["cheer", "/static/pixel/char_cheer.png"],
+        ["bg1", "/static/pixel/bg1.png?v=21"],
+        ["bg2", "/static/pixel/bg2.png?v=21"],
+        ["bg3", "/static/pixel/bg3.png?v=21"],
+        ["bg4", "/static/pixel/bg4.png?v=21"],
+        ["char1", "/static/pixel/char1_sheet.png?v=21"],
+        ["char2", "/static/pixel/char2_sheet.png?v=21"],
+        ["char3", "/static/pixel/char3_sheet.png?v=21"],
+        ["char4", "/static/pixel/char4_sheet.png?v=21"],
       ];
       for (const [key, src] of assetList) {
         const img = new Image();
@@ -636,31 +822,46 @@
         this.images[key] = img;
       }
 
+      // Active character ("1".."4", default "2") & background ("1".."4", default "1" Cyberpunk)
+      let savedChar = "2";
+      let savedBg = "1";
+      try {
+        const sc = localStorage.getItem("audiocast_char");
+        if (sc && ["1", "2", "3", "4"].includes(sc)) savedChar = sc;
+        const sb = localStorage.getItem("audiocast_bg");
+        if (sb && ["1", "2", "3", "4"].includes(sb)) savedBg = sb;
+      } catch {}
+      this.charId = savedChar;
+      this.bgId = savedBg;
+
       // Live state
       this.connected = false;
       this.playing = false;
       this.audioLevel = 0;
       this.smoothedLevel = 0;
-      this.eqBars = new Array(20).fill(0);
+      this.eqBars = new Array(22).fill(0);
+      this.eqPeaks = new Array(22).fill(0);
 
-      // Character state (stored in normalized 0..1 X so resizing never breaks position!)
+      // Character smooth 60fps calm kinematics (NO body aura, NO dash — chic breathing, blink & calm stroll!)
       this.charNormX = 0.44;
-      this.charTargetNormX = 0.66;
+      this.charTargetNormX = 0.64;
+      this.charVelX = 0;
       this.charDir = 1;
-      this.charMode = "walk";
-      this.modeTimer = 2.4;
-      this.jumpOffset = 0;
-      this.jumpVel = 0;
-      this.cheerTimer = 0;
+      this.charMode = "walk"; // "walk" | "idle" | "dance"
+      this.modeTimer = 2.6;
+      this.blinkTimer = 0;
+      this.nextBlinkIn = 2.8;
+      this.nodTimer = 0;
       this.walkPhase = 0;
+      this.walkBlend = 0;
 
-      // Ambient wisps (normalized X/Y so they scale seamlessly on wide & mobile screens)
+      // Warm Octopath golden lantern dust & emerald melody sparks
       this.wisps = [
-        { bx: 0.14, by: 0.44, phase: 0.2, speed: 1.1, col: PALETTE.mint, glow: "rgba(94,234,212,0.24)" },
-        { bx: 0.30, by: 0.35, phase: 1.8, speed: 0.9, col: PALETTE.gold, glow: "rgba(251,191,36,0.22)" },
-        { bx: 0.50, by: 0.28, phase: 2.4, speed: 0.8, col: PALETTE.lavender, glow: "rgba(196,181,253,0.20)" },
-        { bx: 0.70, by: 0.37, phase: 3.1, speed: 1.25, col: PALETTE.mint, glow: "rgba(94,234,212,0.24)" },
-        { bx: 0.86, by: 0.46, phase: 4.5, speed: 0.95, col: PALETTE.gold, glow: "rgba(251,191,36,0.22)" },
+        { bx: 0.14, by: 0.44, phase: 0.2, speed: 1.1, col: PALETTE.gold, glow: "rgba(251,191,36,0.24)" },
+        { bx: 0.30, by: 0.35, phase: 1.8, speed: 0.9, col: PALETTE.goldBright, glow: "rgba(254,240,138,0.22)" },
+        { bx: 0.50, by: 0.28, phase: 2.4, speed: 0.8, col: PALETTE.mint, glow: "rgba(94,234,212,0.20)" },
+        { bx: 0.70, by: 0.37, phase: 3.1, speed: 1.25, col: "#FB923C", glow: "rgba(251,146,60,0.24)" },
+        { bx: 0.86, by: 0.46, phase: 4.5, speed: 0.95, col: PALETTE.gold, glow: "rgba(251,191,36,0.24)" },
       ];
       this.stars = Array.from({ length: 22 }, (_, i) => ({
         nx: ((i * 53 + 11) % 94 + 3) / 100,
@@ -720,84 +921,101 @@
       if (typeof level === "number") this.audioLevel = Math.max(0, Math.min(1, level));
     }
 
+    setCharacter(id) {
+      const next = String(id);
+      if (!["1", "2", "3", "4"].includes(next)) return;
+      this.charId = next;
+      try {
+        localStorage.setItem("audiocast_char", next);
+      } catch {}
+      this.blinkTimer = 0.14;
+      this.nodTimer = 0.28;
+    }
+
+    getCharacter() {
+      return this.charId;
+    }
+
+    setBackground(id) {
+      const next = String(id);
+      if (!["1", "2", "3", "4"].includes(next)) return;
+      this.bgId = next;
+      try {
+        localStorage.setItem("audiocast_bg", next);
+      } catch {}
+    }
+
+    getBackground() {
+      return this.bgId;
+    }
+
     handleTap(ev) {
       const rect = this.canvas.getBoundingClientRect();
-      const nx = Math.max(0.08, Math.min(0.92, (ev.clientX - rect.left) / rect.width));
-      const ly = ((ev.clientY - rect.top) / rect.height) * this.h;
+      const nx = Math.max(0.10, Math.min(0.90, (ev.clientX - rect.left) / rect.width));
 
       if (Math.abs(nx - this.charNormX) < 0.11) {
-        this.triggerJumpCheer(false);
-        if (window.PixelFX) {
-          window.PixelFX.burst(ev.clientX, ev.clientY, "major");
-        }
+        // Subtle chic reaction: soft blink + gentle nod + 2-3 quiet music notes (NO loud body aura!)
+        this.blinkTimer = 0.16;
+        this.nodTimer = 0.35;
+        this.spawnMusicNote();
+        this.spawnMusicNote();
       } else {
+        // Calm relaxed stroll to the clicked spot (NO dash or afterimages!)
         this.charTargetNormX = nx;
         this.charDir = nx >= this.charNormX ? 1 : -1;
         this.charMode = "walk";
-        this.modeTimer = 3.6;
-        this.spawnSparkles(nx * this.w, Math.min(this.h - 26, ly), 12, false);
-        if (window.PixelFX) {
-          window.PixelFX.burst(ev.clientX, ev.clientY, "tap");
-        }
-      }
-    }
-
-    triggerJumpCheer(isCelebration = false) {
-      this.jumpVel = isCelebration ? 132 : 98;
-      this.cheerTimer = isCelebration ? 1.65 : 0.90;
-      const cx = this.charNormX * this.w;
-      const groundY = this.h - 28;
-      this.spawnSparkles(cx, groundY - 26, isCelebration ? 40 : 18, isCelebration);
-      if (isCelebration) {
-        this.rings.push({ x: cx, y: groundY - 24, r: 4, maxR: 74, life: 0, maxLife: 0.68, color: PALETTE.mint });
-        this.rings.push({ x: cx, y: groundY - 24, r: 2, maxR: 52, life: 0, maxLife: 0.54, color: PALETTE.gold });
-        this.rings.push({ x: cx, y: groundY - 24, r: 1, maxR: 34, life: 0, maxLife: 0.42, color: PALETTE.pink });
+        this.modeTimer = 5.0;
       }
     }
 
     celebrate() {
-      this.triggerJumpCheer(true);
+      // Trigger ONLY the screen-edge Connect FX + calm blink (NO body aura ring or dash!)
+      this.blinkTimer = 0.16;
+      this.nodTimer = 0.4;
       if (window.PixelFX) {
-        window.PixelFX.celebrateElement(this.canvas);
+        window.PixelFX.triggerEdgeCascade("connect");
       }
     }
 
-    spawnSparkles(x, y, count, includeNotes) {
+    spawnPlumSwirl(x, y, count, includeNotes) {
+      // Octopath Traveler "MAX BOOST!" golden-amber rising flame aura + sparks!
+      const cols = [PALETTE.gold, PALETTE.goldBright, "#F59E0B", PALETTE.white, PALETTE.coral];
       for (let i = 0; i < count; i++) {
-        const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
-        const sp = 22 + Math.random() * (includeNotes ? 74 : 40);
+        const spreadX = (Math.random() - 0.5) * (includeNotes ? 44 : 28);
+        const vx = spreadX * 1.4 + (Math.random() - 0.5) * 24;
+        const vy = -(32 + Math.random() * (includeNotes ? 76 : 48));
         const r = Math.random();
         const kind =
-          includeNotes && r < 0.28
+          includeNotes && r < 0.18
             ? "note"
-            : r < 0.46
+            : r < 0.48
             ? "star"
-            : r < 0.60
-            ? "heart"
             : r < 0.78
             ? "diamond"
             : "px";
         this.particles.push({
-          x,
-          y,
-          vx: Math.cos(a) * sp,
-          vy: Math.sin(a) * sp - 26,
-          gravity: kind === "note" || kind === "heart" ? -12 : 48,
+          x: x + spreadX * 0.45,
+          y: y + 12 - Math.random() * 24,
+          vx,
+          vy,
+          gravity: -18, // Boost flames surge UPWARD like Octopath Traveler BP Boost!
+          sway: 4.0 + Math.random() * 2.5,
+          swayPhase: Math.random() * Math.PI * 2,
           life: 0,
-          maxLife: 0.62 + Math.random() * 0.68,
-          color: PRISM[i % PRISM.length],
+          maxLife: 0.55 + Math.random() * 0.55,
+          color: cols[i % cols.length],
           kind,
-          size: Math.random() < 0.55 ? 2 : 1,
+          size: Math.random() < 0.6 ? 2 : 1,
         });
       }
     }
 
     spawnMusicNote() {
       const cx = this.charNormX * this.w;
-      const groundY = this.h - 28;
+      const groundY = this.h - 22;
       this.particles.push({
-        x: cx + (Math.random() - 0.5) * 22,
-        y: groundY - 48 - Math.random() * 8,
+        x: cx + (Math.random() - 0.5) * 24,
+        y: groundY - 92 - Math.random() * 10,
         vx: (Math.random() - 0.5) * 16,
         vy: -20 - Math.random() * 14,
         gravity: -4,
@@ -817,15 +1035,11 @@
           this.rafId = null;
           return;
         }
-        const elapsed = now - this.lastFrame;
-        const hasFx = this.particles.length > 0 || this.rings.length > 0 || this.jumpOffset > 0 || this.playing;
-        const minInterval = hasFx ? 40 : 75;
-        if (elapsed >= minInterval) {
-          const dt = Math.min(0.1, elapsed / 1000);
-          this.lastFrame = now;
-          this.update(dt);
-          this.draw();
-        }
+        // Full buttery-smooth 60fps rendering when tab is visible!
+        const dt = Math.min(0.05, Math.max(0.001, (now - this.lastFrame) / 1000));
+        this.lastFrame = now;
+        this.update(dt);
+        this.draw();
         this.rafId = requestAnimationFrame(loop);
       };
       this.rafId = requestAnimationFrame(loop);
@@ -840,59 +1054,75 @@
 
     update(dt) {
       this.time += dt;
-      const activeAudio = this.playing && (this.audioLevel > 0.025 || this.connected);
-      const targetLvl = this.playing ? Math.max(this.audioLevel, this.connected ? 0.16 : 0) : 0;
-      this.smoothedLevel += (targetLvl - this.smoothedLevel) * Math.min(1, dt * 8);
+      const activeAudio = this.playing && (this.audioLevel > 0.008 || this.connected);
+      const percLvl = this.audioLevel > 0.004 ? Math.min(1, Math.pow(this.audioLevel, 0.50) * 1.15) : 0;
+      const targetLvl = this.playing ? Math.max(percLvl, this.connected ? 0.34 : 0) : 0;
+      this.smoothedLevel += (targetLvl - this.smoothedLevel) * Math.min(1, dt * 6.5);
 
       for (let i = 0; i < this.eqBars.length; i++) {
-        const wave = Math.abs(Math.sin(this.time * (3.2 + i * 0.42) + i * 0.65));
-        const targetBar = activeAudio ? Math.min(1, this.smoothedLevel * (0.65 + wave * 0.95)) : 0;
-        this.eqBars[i] += (targetBar - this.eqBars[i]) * Math.min(1, dt * 10);
-      }
-
-      if (this.jumpOffset > 0 || this.jumpVel !== 0) {
-        this.jumpOffset += this.jumpVel * dt;
-        this.jumpVel -= 300 * dt;
-        if (this.jumpOffset <= 0) {
-          this.jumpOffset = 0;
-          this.jumpVel = 0;
+        // Symmetrical musical spectrum arch + smooth peak-hold caps
+        const centerWeight = 1.0 - Math.abs((i / (this.eqBars.length - 1)) - 0.5) * 0.42;
+        const wave = 0.42 + 0.58 * Math.abs(Math.sin(this.time * (2.5 + (i % 5) * 0.48) + i * 0.68));
+        const targetBar = activeAudio ? Math.min(1, this.smoothedLevel * centerWeight * (0.68 + wave * 0.65)) : 0;
+        const rate = targetBar > this.eqBars[i] ? 9.5 : 5.2;
+        this.eqBars[i] += (targetBar - this.eqBars[i]) * Math.min(1, dt * rate);
+        if (this.eqBars[i] >= this.eqPeaks[i]) {
+          this.eqPeaks[i] = this.eqBars[i];
+        } else {
+          this.eqPeaks[i] = Math.max(this.eqBars[i], this.eqPeaks[i] - dt * 0.34);
         }
       }
 
-      if (this.cheerTimer > 0) {
-        this.cheerTimer = Math.max(0, this.cheerTimer - dt);
+      // Natural eye-blink cycle (every 2.8 - 5.2s, blink lasts 0.13s)
+      if (this.blinkTimer > 0) {
+        this.blinkTimer = Math.max(0, this.blinkTimer - dt);
+      } else {
+        this.nextBlinkIn -= dt;
+        if (this.nextBlinkIn <= 0) {
+          this.blinkTimer = 0.13;
+          this.nextBlinkIn = 2.6 + Math.random() * 2.8;
+        }
+      }
+      if (this.nodTimer > 0) {
+        this.nodTimer = Math.max(0, this.nodTimer - dt);
       }
 
       this.modeTimer -= dt;
-      if (this.cheerTimer <= 0) {
-        if (this.charMode === "walk") {
-          const pxSpeed = activeAudio ? 38 : 26;
-          const normSpeed = pxSpeed / Math.max(240, this.w);
-          const dx = this.charTargetNormX - this.charNormX;
-          if (Math.abs(dx) < 0.008) {
-            this.charNormX = this.charTargetNormX;
-            this.charMode = activeAudio ? "dance" : "idle";
-            this.modeTimer = activeAudio ? 2.8 + Math.random() * 2.4 : 1.8 + Math.random() * 2.0;
-          } else {
-            this.charDir = dx > 0 ? 1 : -1;
-            this.charNormX += this.charDir * normSpeed * dt;
-            this.walkPhase += dt * (activeAudio ? 7.5 : 5.5);
-          }
+      const stageW = Math.max(240, this.w);
+      if (this.charMode === "walk") {
+        const maxSpeed = activeAudio ? 42 : 34;
+        const dxPx = (this.charTargetNormX - this.charNormX) * stageW;
+        const distPx = Math.abs(dxPx);
+        if (distPx < 2.2) {
+          this.charNormX = this.charTargetNormX;
+          this.charVelX *= 0.5;
+          this.charMode = activeAudio ? "dance" : "idle";
+          this.modeTimer = activeAudio ? 3.2 + Math.random() * 2.4 : 2.6 + Math.random() * 2.6;
         } else {
-          if (activeAudio && this.charMode === "idle") this.charMode = "dance";
-          else if (!activeAudio && this.charMode === "dance") this.charMode = "idle";
-          if (this.modeTimer <= 0) {
-            let nextX = 0.14 + Math.random() * 0.72;
-            if (Math.abs(nextX - this.charNormX) < 0.16) {
-              nextX = this.charNormX > 0.5 ? 0.16 + Math.random() * 0.24 : 0.60 + Math.random() * 0.24;
-            }
-            this.charTargetNormX = nextX;
-            this.charDir = nextX >= this.charNormX ? 1 : -1;
-            this.charMode = "walk";
-            this.modeTimer = 6.5;
+          this.charDir = dxPx > 0 ? 1 : -1;
+          const desiredSpeed = maxSpeed * Math.min(1, Math.max(0.24, distPx / 28));
+          const targetVel = this.charDir * desiredSpeed;
+          this.charVelX += (targetVel - this.charVelX) * Math.min(1, dt * 8);
+          this.charNormX += (this.charVelX * dt) / stageW;
+          this.walkPhase += Math.abs(this.charVelX * dt) * 0.15;
+        }
+      } else {
+        this.charVelX += (0 - this.charVelX) * Math.min(1, dt * 10);
+        if (activeAudio && this.charMode === "idle") this.charMode = "dance";
+        else if (!activeAudio && this.charMode === "dance") this.charMode = "idle";
+        if (this.modeTimer <= 0) {
+          let nextX = 0.16 + Math.random() * 0.68;
+          if (Math.abs(nextX - this.charNormX) < 0.16) {
+            nextX = this.charNormX > 0.5 ? 0.18 + Math.random() * 0.22 : 0.60 + Math.random() * 0.22;
           }
+          this.charTargetNormX = nextX;
+          this.charDir = nextX >= this.charNormX ? 1 : -1;
+          this.charMode = "walk";
+          this.modeTimer = 7.0;
         }
       }
+      const targetBlend = this.charMode === "walk" && Math.abs(this.charVelX) > 4 ? 1 : 0;
+      this.walkBlend += (targetBlend - this.walkBlend) * Math.min(1, dt * 10);
 
       if (activeAudio) {
         this.noteCooldown -= dt;
@@ -937,31 +1167,21 @@
       const ctx = this.ctx;
       ctx.imageSmoothingEnabled = false;
 
-      // 1. Seamless Full-Height Background (ZERO vertical cropping! Moon + grass + stones 100% visible!)
-      const bg = this.images.bg;
+      // 1. CRISP 16-BIT ARTIST PIXEL ART BACKGROUND (bg1..bg4, seamless wide 768x196, zero blur!)
+      const bg = this.images["bg" + this.bgId] || this.images.bg1;
       if (bg && bg.complete && bg.naturalWidth > 0) {
+        ctx.imageSmoothingEnabled = false;
         const tileH = this.h;
         const tileW = Math.round(tileH * (bg.naturalWidth / bg.naturalHeight));
         const centerX = Math.round((this.w - tileW) / 2);
 
-        // Center hero panel (crescent moon + main glade)
         ctx.drawImage(bg, 0, 0, bg.naturalWidth, bg.naturalHeight, centerX, 0, tileW, tileH);
 
-        // Seamless mirrored left & right enchanted forest wings for wide PC banners!
         if (centerX > 0) {
-          ctx.save();
-          ctx.translate(centerX, 0);
-          ctx.scale(-1, 1);
-          ctx.drawImage(bg, 0, 0, bg.naturalWidth, bg.naturalHeight, 0, 0, tileW, tileH);
-          ctx.restore();
-
+          ctx.drawImage(bg, 0, 0, bg.naturalWidth, bg.naturalHeight, centerX - tileW, 0, tileW, tileH);
           const rightStart = centerX + tileW;
           if (rightStart < this.w) {
-            ctx.save();
-            ctx.translate(rightStart + tileW, 0);
-            ctx.scale(-1, 1);
-            ctx.drawImage(bg, 0, 0, bg.naturalWidth, bg.naturalHeight, 0, 0, tileW, tileH);
-            ctx.restore();
+            ctx.drawImage(bg, 0, 0, bg.naturalWidth, bg.naturalHeight, rightStart, 0, tileW, tileH);
           }
         }
       } else {
@@ -987,54 +1207,108 @@
         }
       }
 
-      // 3. Horizon Audio-Reactive Pixel Equalizer (prismatic gradient bars!)
-      const grassFootY = Math.round(this.h * 0.905); // Exact center of the carved Wuxia stone terrace!
-      const barW = 4;
+      // 3. Background-Matched Neon Hologram Equalizer (Floating Peak Caps + Wet Floor Reflection!)
+      const grassFootY = Math.round(this.h * 0.905);
+      const eqPalettes = {
+        "1": ["#F97316", "#FB7185", "#F472B6", "#38BDF8", "#FFF7ED"], // Cyberpunk Amber-Rose-Cyan
+        "2": ["#6366F1", "#38BDF8", "#A855F7", "#F472B6", "#F8FAFC"], // Synthwave Indigo-Cyan-Violet-Magenta
+        "3": ["#7E22CE", "#C026D3", "#E11D48", "#FDA4AF", "#FFF1F2"], // Gothic Plum-Crimson-Rose
+        "4": ["#7C3AED", "#EC4899", "#FB7185", "#FDE68A", "#FFFDF7"], // Midnight Violet-Magenta-Gold
+      };
+      const eqPal = eqPalettes[this.bgId] || eqPalettes["2"];
+      const barW = this.w >= 460 ? 8 : 6;
       const gap = 3;
+      const maxSegs = 14;
+      const segH = 3;
+      const segStep = 5;
       const totalEqW = this.eqBars.length * (barW + gap) - gap;
       const eqStartX = Math.round((this.w - totalEqW) / 2);
+
+      ctx.save();
       for (let i = 0; i < this.eqBars.length; i++) {
         const val = this.eqBars[i];
-        if (val < 0.04) continue;
-        const segs = Math.max(1, Math.min(9, Math.round(val * 9)));
+        const peakVal = this.eqPeaks[i];
+        if (val < 0.035 && peakVal < 0.05) continue;
         const bx = eqStartX + i * (barW + gap);
+        const segs = val >= 0.035 ? Math.max(2, Math.min(maxSegs, Math.round(val * maxSegs))) : 0;
+
+        // Subtle wet-walkway neon reflection right beneath the bar
+        if (segs >= 2) {
+          ctx.globalAlpha = 0.24;
+          ctx.fillStyle = eqPal[1];
+          ctx.fillRect(bx, grassFootY + 1, barW, 2);
+          ctx.globalAlpha = 0.12;
+          ctx.fillStyle = eqPal[0];
+          ctx.fillRect(bx + 1, grassFootY + 4, Math.max(2, barW - 2), 2);
+        }
+
         for (let s = 0; s < segs; s++) {
-          const by = grassFootY - 12 - s * 3;
-          ctx.fillStyle =
-            s >= 7
-              ? PALETTE.pink
-              : s >= 5
-              ? PALETTE.gold
-              : s >= 2
-              ? PALETTE.mint
-              : "rgba(94,234,212,0.55)";
-          ctx.fillRect(bx, by, barW, 2);
+          const by = grassFootY - 12 - s * segStep;
+          const ratio = s / (maxSegs - 1);
+          const col =
+            ratio >= 0.78
+              ? eqPal[3]
+              : ratio >= 0.50
+              ? eqPal[2]
+              : ratio >= 0.24
+              ? eqPal[1]
+              : eqPal[0];
+
+          // Soft outer neon halo + crisp translucent lit bar + top specular pixel line
+          ctx.globalAlpha = 0.18;
+          ctx.fillStyle = col;
+          ctx.fillRect(bx - 1, by - 1, barW + 2, segH + 2);
+
+          ctx.globalAlpha = 0.66 + ratio * 0.16;
+          ctx.fillStyle = col;
+          ctx.fillRect(bx, by, barW, segH);
+
+          ctx.globalAlpha = 0.34;
+          ctx.fillStyle = eqPal[4];
+          ctx.fillRect(bx, by, barW, 1);
+        }
+
+        // Floating slow-falling peak-hold neon cap!
+        if (peakVal >= 0.08) {
+          const pSeg = Math.max(segs, Math.min(maxSegs, Math.round(peakVal * maxSegs)));
+          const py = grassFootY - 12 - pSeg * segStep + 1;
+          ctx.globalAlpha = 0.88;
+          ctx.fillStyle = eqPal[4];
+          ctx.fillRect(bx, py, barW, 2);
+        }
+      }
+      ctx.restore();
+
+      // 3.5 Mood-matched subtle 16-bit atmosphere (Neon rain for city scenes, crimson moonlit motes for gothic!)
+      if (this.bgId === "3") {
+        for (const pt of this.petals) {
+          const px = Math.round(pt.nx * this.w);
+          const py = Math.round(pt.ny * this.h);
+          const alpha = 0.26 + Math.abs(Math.sin(this.time * 1.8 + pt.phase)) * 0.36;
+          ctx.fillStyle = `rgba(244, 114, 182, ${alpha * 0.45})`;
+          ctx.fillRect(px - 1, py - 1, 2, 2);
+          ctx.fillStyle = `rgba(253, 164, 175, ${alpha})`;
+          ctx.fillRect(px, py, 1, 1);
+        }
+      } else {
+        const rainCol = this.bgId === "1" ? "rgba(125, 211, 252, 0.24)" : this.bgId === "2" ? "rgba(94, 234, 212, 0.26)" : "rgba(244, 114, 182, 0.24)";
+        ctx.fillStyle = rainCol;
+        for (let i = 0; i < 18; i++) {
+          const rx = Math.round(((i * 0.067 + this.time * 0.08 + (i % 3) * 0.13) % 1) * this.w);
+          const ry = Math.round(((i * 0.11 + this.time * (0.48 + (i % 4) * 0.09)) % 0.90) * this.h);
+          ctx.fillRect(rx, ry, 1, 4);
         }
       }
 
-      // 3.5 Drifting Wuxia plum-blossom pixel petals
-      for (const pt of this.petals) {
-        const px = Math.round(pt.nx * this.w);
-        const py = Math.round(pt.ny * this.h);
-        ctx.fillStyle = "#FBCFE8";
-        ctx.fillRect(px, py, 2, 1);
-        ctx.fillStyle = "#F472B6";
-        ctx.fillRect(px + 1, py + 1, 1, 1);
-      }
-
-      // 4. Floating spirit wisps (도깨비불)
+      // 4. Subtle distant twinkling neon/moon sparks (clean, non-intrusive)
       for (const w of this.wisps) {
-        const wx = Math.round(w.bx * this.w + Math.sin(this.time * w.speed + w.phase) * 10);
+        const wx = Math.round(w.bx * this.w + Math.sin(this.time * w.speed + w.phase) * 8);
         const wy = Math.round(
-          w.by * this.h + Math.cos(this.time * (w.speed * 1.3) + w.phase) * 5 - (this.playing ? this.smoothedLevel * 4 : 0)
+          w.by * this.h + Math.cos(this.time * (w.speed * 1.3) + w.phase) * 4 - (this.playing ? this.smoothedLevel * 3 : 0)
         );
-        ctx.fillStyle = w.glow;
-        ctx.fillRect(wx - 3, wy - 3, 7, 7);
-        ctx.fillStyle = w.col;
-        ctx.fillRect(wx - 1, wy - 2, 3, 4);
-        ctx.fillRect(wx, wy - 4, 1, 2);
-        ctx.fillStyle = PALETTE.white;
-        ctx.fillRect(wx, wy - 1, 1, 2);
+        const pulse = 0.25 + Math.abs(Math.sin(this.time * 2.2 + w.phase)) * 0.45;
+        ctx.fillStyle = `rgba(255, 253, 247, ${pulse})`;
+        ctx.fillRect(wx, wy, 1, 1);
       }
 
       // 5. Magic celebration rings
@@ -1046,52 +1320,59 @@
       }
       ctx.globalAlpha = 1;
 
-      // 6. Black-Ponytail Pixel Girl Sprite (Full body + boots standing cleanly on grass!)
-      let spriteKey = "idle";
+      // 6. Chic Painterly Character Sprite (exact 1:1 64x96 pixel-locked, zero subpixel wriggle!)
+      let frameIdx = 0;
       let bobY = 0;
-      if (this.cheerTimer > 0) {
-        spriteKey = "cheer";
-      } else if (this.charMode === "walk") {
-        const step = Math.floor(this.walkPhase) % 2;
-        spriteKey = step === 0 ? "walk" : "idle";
-        bobY = step === 0 ? -1 : 0;
+      if (this.blinkTimer > 0) {
+        frameIdx = 2;
+      } else if (this.walkBlend > 0.20) {
+        frameIdx = 3 + (Math.floor(this.walkPhase) % 4);
+        bobY = Math.round(-Math.abs(Math.sin((this.walkPhase / 2) * Math.PI)) * 1.0);
       } else if (this.charMode === "dance") {
-        const beat = Math.floor(this.time * (4.2 + this.smoothedLevel * 3)) % 2;
-        spriteKey = beat === 0 ? "dance" : "idle";
-        bobY = beat === 0 ? -2 : 0;
+        // Planted boots, calm musical breathing rhythm (NO subpixel sway or wriggle!)
+        frameIdx = Math.sin(this.time * 2.0) > 0.30 ? 1 : 0;
       } else {
-        bobY = Math.floor(this.time * 2) % 2 === 0 ? 0 : -1;
+        // Slow natural idle breathing (~4.3s per breath cycle)
+        frameIdx = Math.sin(this.time * 1.45) > 0.35 ? 1 : 0;
+      }
+      if (this.nodTimer > 0) {
+        frameIdx = 1;
+        bobY += 1;
       }
 
-      const sprite = this.images[spriteKey] || this.images.idle;
-      const drawSize = 86;
-      const cx = Math.round(this.charNormX * this.w);
+      const drawW = 84;
+      const drawH = 128;
+      const sheet = this.images["char" + this.charId] || this.images.char2;
+      const rx = Math.round(this.charNormX * this.w);
 
-      // Soft pixel shadow under boots
-      const shadowScale = Math.max(0.45, 1 - this.jumpOffset / 48);
-      const sw = Math.round(24 * shadowScale);
-      ctx.fillStyle = "rgba(8, 10, 20, 0.50)";
-      ctx.fillRect(cx - Math.round(sw / 2), grassFootY - 2, sw, 3);
+      // Clean grounded shadow under boots
+      const sw = 28;
+      ctx.fillStyle = "rgba(12, 10, 18, 0.46)";
+      ctx.fillRect(rx - Math.round(sw / 2), grassFootY - 2, sw, 3);
 
-      if (sprite && sprite.complete && sprite.naturalWidth > 0) {
-        const drawY = Math.round(grassFootY - drawSize + 2 + bobY - this.jumpOffset);
+      if (sheet && sheet.complete && sheet.naturalWidth > 0) {
+        const drawY = Math.round(grassFootY - drawH + 3 + bobY);
         ctx.save();
-        if (this.charDir < 0 && spriteKey !== "dance" && spriteKey !== "cheer") {
-          ctx.translate(cx, 0);
+        if (this.charDir < 0) {
+          ctx.translate(rx, 0);
           ctx.scale(-1, 1);
-          ctx.drawImage(sprite, -Math.round(drawSize / 2), drawY, drawSize, drawSize);
+          ctx.drawImage(sheet, frameIdx * 84, 0, 84, 128, -42, drawY, drawW, drawH);
         } else {
-          ctx.drawImage(sprite, cx - Math.round(drawSize / 2), drawY, drawSize, drawSize);
+          ctx.drawImage(sheet, frameIdx * 84, 0, 84, 128, rx - 42, drawY, drawW, drawH);
         }
         ctx.restore();
       }
 
-      // 7. Foreground sparkles, hearts, diamonds & musical notes
+      // 7. Foreground plum blossoms, petals, sparkles & musical notes
       for (const p of this.particles) {
         const alpha = 1 - p.life / p.maxLife;
         if (alpha < 0.22 && Math.floor(p.life * 26) % 2 === 0) continue;
         ctx.globalAlpha = Math.min(1, alpha * 1.3);
-        if (p.kind === "note") {
+        if (p.kind === "blossom") {
+          drawBitmap(ctx, BITMAP_BLOSSOM, p.x - 2, p.y - 2, 1, p.color);
+        } else if (p.kind === "petal") {
+          drawBitmap(ctx, BITMAP_PETAL, p.x - 2, p.y - 1, 1, p.color);
+        } else if (p.kind === "note") {
           drawBitmap(ctx, BITMAP_NOTE, p.x - 2, p.y - 2, 1, p.color);
         } else if (p.kind === "star") {
           drawBitmap(ctx, BITMAP_STAR, p.x - 2, p.y - 2, 1, p.color);

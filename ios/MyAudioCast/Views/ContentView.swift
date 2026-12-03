@@ -5,7 +5,7 @@ import UIKit
 private struct AudioRoutePickerView: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = UIColor(red: 0.635, green: 0.675, blue: 0.796, alpha: 1.0)
+        picker.tintColor = UIColor(red: 0.643, green: 0.682, blue: 0.812, alpha: 1.0)
         picker.activeTintColor = UIColor(red: 0.369, green: 0.918, blue: 0.831, alpha: 1.0)
         picker.prioritizesVideoDevices = false
         return picker
@@ -46,7 +46,7 @@ struct ContentView: View {
                 .frame(width: 1, height: 1)
                 .allowsHitTesting(false)
 
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 topBar
 
                 if client.isConnected {
@@ -55,9 +55,9 @@ struct ContentView: View {
                     disconnectedBody
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
 
             PixelBurstOverlay(fx: pixelFX, isForeground: isForeground)
                 .ignoresSafeArea()
@@ -86,13 +86,18 @@ struct ContentView: View {
                 bonjour.stopBrowsing()
                 showConnectionSheet = false
                 pixelFX.celebrateConnection()
-            } else if scenePhase == .active {
-                bonjour.startBrowsing()
+            } else {
+                pixelFX.triggerDisconnect()
+                if scenePhase == .active {
+                    bonjour.startBrowsing()
+                }
             }
         }
         .onChange(of: client.isListening) { listening in
             if listening {
                 pixelFX.celebrateConnection()
+            } else if client.isConnected {
+                pixelFX.triggerDisconnect()
             }
         }
         .sheet(isPresented: $showScanner) {
@@ -120,8 +125,7 @@ struct ContentView: View {
 
     private var topBar: some View {
         HStack(spacing: 8) {
-            Button {
-                pixelFX.burst(atNormalized: CGPoint(x: 0.25, y: 0.08), style: .tap)
+            PixelFXButton(fx: pixelFX, style: .tap) {
                 if client.isConnected {
                     showConnectionSheet = true
                 } else {
@@ -148,12 +152,10 @@ struct ContentView: View {
                 .pixelBox(background: PixelPalette.panel, border: client.isConnected ? PixelPalette.mint : PixelPalette.border)
                 .pixelShimmer(active: isForeground && client.isConnected)
             }
-            .buttonStyle(PixelBounceButtonStyle())
 
             Spacer(minLength: 6)
 
-            Button {
-                pixelFX.burst(atNormalized: CGPoint(x: 0.78, y: 0.08), style: .tap)
+            PixelFXButton(fx: pixelFX, style: .tap) {
                 showScanner = true
             } label: {
                 Image(systemName: "qrcode.viewfinder")
@@ -162,11 +164,9 @@ struct ContentView: View {
                     .frame(width: 36, height: 36)
                     .pixelBox(background: PixelPalette.panel, border: PixelPalette.border)
             }
-            .buttonStyle(PixelBounceButtonStyle())
             .accessibilityLabel("QR 스캔")
 
-            Button {
-                pixelFX.burst(atNormalized: CGPoint(x: 0.90, y: 0.08), style: .tap)
+            PixelFXButton(fx: pixelFX, style: .tap) {
                 showSettings = true
             } label: {
                 Image(systemName: "slider.horizontal.3")
@@ -175,7 +175,6 @@ struct ContentView: View {
                     .frame(width: 36, height: 36)
                     .pixelBox(background: PixelPalette.panel, border: PixelPalette.border)
             }
-            .buttonStyle(PixelBounceButtonStyle())
             .accessibilityLabel("오디오 설정")
         }
     }
@@ -201,8 +200,7 @@ struct ContentView: View {
     // MARK: - Connected Full-Screen Balanced Layout (Zero Dead Space)
 
     private var connectedBody: some View {
-        VStack(spacing: 12) {
-            // 1. Expanding Hero Goblin-World Pixel Diorama Stage
+        VStack(spacing: 10) {
             GoblinPixelStageView(
                 isListening: client.isListening,
                 isPlayingMedia: client.nowPlaying?.playing ?? false,
@@ -211,15 +209,15 @@ struct ContentView: View {
                 formatBadge: stageFormatBadge,
                 sourceBadge: stageSourceBadge,
                 celebrationTick: pixelFX.stageCelebrationTick,
-                onPreviewFX: { pixelFX.celebrateConnection() }
+                onPreviewConnectFX: { pixelFX.celebrateConnection() },
+                onPreviewDisconnectFX: { pixelFX.triggerDisconnect() }
             )
-            .frame(minHeight: 235, maxHeight: .infinity)
+            .frame(minHeight: 264, maxHeight: .infinity)
 
             if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
                 spatialAudioNotice
             }
 
-            // 2. Now Playing + Transport + PC Volume Pixel Deck
             VStack(spacing: 12) {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -239,19 +237,18 @@ struct ContentView: View {
                         .frame(width: 34, height: 34)
                 }
 
-                // Transport + Listen ON/OFF in one crisp balanced row
+                // Transport + Listen ON/OFF (every button emits exact border shockwaves & sparks!)
                 HStack(spacing: 8) {
-                    pixelTransportButton(icon: "backward.fill", action: "prev", burstX: 0.14)
-                    pixelTransportButton(icon: "playpause.fill", action: "play_pause", prominent: true, burstX: 0.30)
-                    pixelTransportButton(icon: "forward.fill", action: "next", burstX: 0.46)
+                    pixelTransportButton(icon: "backward.fill", action: "prev")
+                    pixelTransportButton(icon: "playpause.fill", action: "play_pause", prominent: true)
+                    pixelTransportButton(icon: "forward.fill", action: "next")
 
-                    Button {
-                        pixelFX.burst(atNormalized: CGPoint(x: 0.76, y: 0.72), style: .major)
+                    PixelFXButton(fx: pixelFX, style: .major) {
                         client.toggleListening()
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: client.isListening ? "stop.fill" : "play.fill")
-                                .font(PixelFont.bold(12))
+                                .font(.system(size: 13, weight: .bold))
                             Text(client.isListening ? "수신 중지" : "듣기 시작")
                                 .font(PixelFont.bold(12.5))
                                 .lineLimit(1)
@@ -265,13 +262,11 @@ struct ContentView: View {
                         )
                         .pixelShimmer(active: isForeground)
                     }
-                    .buttonStyle(PixelBounceButtonStyle())
                 }
 
-                // Single Clean PC Volume Bar (Phone App Volume is in Settings!)
+                // Single Clean PC Volume Bar
                 HStack(spacing: 10) {
-                    Button {
-                        pixelFX.burst(atNormalized: CGPoint(x: 0.12, y: 0.80), style: .tap)
+                    PixelFXButton(fx: pixelFX, style: .tap) {
                         client.togglePCMute()
                     } label: {
                         Image(systemName: client.pcMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -283,7 +278,6 @@ struct ContentView: View {
                                 border: client.pcMuted ? PixelPalette.coral : PixelPalette.border
                             )
                     }
-                    .buttonStyle(PixelBounceButtonStyle())
                     .accessibilityLabel("PC 음소거")
 
                     Slider(
@@ -301,15 +295,12 @@ struct ContentView: View {
                         .frame(width: 40, alignment: .trailing)
                 }
             }
-            .padding(14)
+            .padding(12)
             .pixelBox()
 
-            // 3. Pixel Segmented Latency Mode Bar
             pixelLatencyBar
 
-            // 4. Compact Telemetry Footer (tap for Settings)
-            Button {
-                pixelFX.burst(atNormalized: CGPoint(x: 0.5, y: 0.94), style: .tap)
+            PixelFXButton(fx: pixelFX, style: .tap) {
                 showSettings = true
             } label: {
                 HStack(spacing: 8) {
@@ -330,7 +321,6 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
             }
-            .buttonStyle(.plain)
         }
     }
 
@@ -338,7 +328,7 @@ struct ContentView: View {
 
     private var disconnectedBody: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 GoblinPixelStageView(
                     isListening: false,
                     isPlayingMedia: false,
@@ -347,13 +337,12 @@ struct ContentView: View {
                     formatBadge: "STANDBY",
                     sourceBadge: "PC 대기 중",
                     celebrationTick: pixelFX.stageCelebrationTick,
-                    onPreviewFX: { pixelFX.celebrateConnection() }
+                    onPreviewConnectFX: { pixelFX.celebrateConnection() },
+                    onPreviewDisconnectFX: { pixelFX.triggerDisconnect() }
                 )
-                .frame(height: 232)
+                .frame(height: 256)
 
-                // Quick QR CTA
-                Button {
-                    pixelFX.burst(atNormalized: CGPoint(x: 0.5, y: 0.45), style: .major)
+                PixelFXButton(fx: pixelFX, style: .major) {
                     showScanner = true
                 } label: {
                     HStack(spacing: 10) {
@@ -368,9 +357,7 @@ struct ContentView: View {
                     .pixelBox(background: PixelPalette.mintBg, border: PixelPalette.mint)
                     .pixelShimmer(active: isForeground)
                 }
-                .buttonStyle(PixelBounceButtonStyle())
 
-                // Saved Routes + Bonjour + Manual Input
                 connectionControlsCard(closeSheetOnConnect: false)
 
                 pixelLatencyBar
@@ -379,7 +366,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Connection Controls Card (Shared by Disconnected Screen & Connection Sheet)
+    // MARK: - Connection Controls Card
 
     private func connectionControlsCard(closeSheetOnConnect: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -388,8 +375,7 @@ struct ContentView: View {
                     .font(PixelFont.bold(12))
                     .foregroundColor(PixelPalette.textMuted)
                 Spacer()
-                Button {
-                    pixelFX.burst(atNormalized: CGPoint(x: 0.85, y: 0.55), style: .tap)
+                PixelFXButton(fx: pixelFX, style: .tap) {
                     bonjour.refresh()
                 } label: {
                     Label("주변 검색", systemImage: "arrow.clockwise")
@@ -401,8 +387,7 @@ struct ContentView: View {
             if !bonjour.devices.isEmpty {
                 VStack(spacing: 6) {
                     ForEach(bonjour.devices) { pc in
-                        Button {
-                            pixelFX.burst(atNormalized: CGPoint(x: 0.5, y: 0.6), style: .major)
+                        PixelFXButton(fx: pixelFX, style: .major) {
                             client.connect(host: pc.host, port: pc.port, autoListen: true)
                             portInput = String(pc.port)
                             if closeSheetOnConnect { showConnectionSheet = false }
@@ -427,7 +412,6 @@ struct ContentView: View {
                             .padding(.vertical, 9)
                             .pixelBox(background: PixelPalette.well, border: PixelPalette.border)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -492,8 +476,7 @@ struct ContentView: View {
                         .overlay(Rectangle().strokeBorder(PixelPalette.border, lineWidth: 2))
                 }
 
-                Button {
-                    pixelFX.burst(atNormalized: CGPoint(x: 0.85, y: 0.72), style: .major)
+                PixelFXButton(fx: pixelFX, style: .major) {
                     client.connect(host: client.host, port: Int(portInput) ?? 8765, autoListen: true)
                     if closeSheetOnConnect { showConnectionSheet = false }
                 } label: {
@@ -505,14 +488,13 @@ struct ContentView: View {
                         .pixelBox(background: PixelPalette.goldBg, border: PixelPalette.gold)
                         .pixelShimmer(active: isForeground)
                 }
-                .buttonStyle(PixelBounceButtonStyle())
             }
         }
         .padding(14)
         .pixelBox()
     }
 
-    // MARK: - Connection Sheet (Opened from Header Pill when Connected)
+    // MARK: - Connection Sheet
 
     private var connectionManagerSheet: some View {
         NavigationStack {
@@ -534,7 +516,7 @@ struct ContentView: View {
                                     .frame(height: 44)
                                     .pixelBox(background: PixelPalette.coralBg, border: PixelPalette.coral)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PixelBounceButtonStyle())
                         }
                     }
                     .padding(16)
@@ -553,9 +535,8 @@ struct ContentView: View {
 
     // MARK: - Subcomponents
 
-    private func pixelTransportButton(icon: String, action: String, prominent: Bool = false, burstX: CGFloat) -> some View {
-        Button {
-            pixelFX.burst(atNormalized: CGPoint(x: burstX, y: 0.72), style: prominent ? .major : .tap)
+    private func pixelTransportButton(icon: String, action: String, prominent: Bool = false) -> some View {
+        PixelFXButton(fx: pixelFX, style: prominent ? .major : .tap) {
             client.sendMediaAction(action)
         } label: {
             Image(systemName: icon)
@@ -568,17 +549,14 @@ struct ContentView: View {
                 )
                 .pixelShimmer(active: isForeground && prominent)
         }
-        .buttonStyle(PixelBounceButtonStyle())
     }
 
     private var pixelLatencyBar: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                ForEach(Array(LatencyMode.allCases.enumerated()), id: \.element.id) { idx, mode in
+                ForEach(LatencyMode.allCases) { mode in
                     let isSelected = client.latencyMode == mode
-                    Button {
-                        let bx = CGFloat(idx) * 0.3 + 0.2
-                        pixelFX.burst(atNormalized: CGPoint(x: bx, y: 0.87), style: .tap)
+                    PixelFXButton(fx: pixelFX, style: .tap) {
                         client.setLatencyMode(mode)
                     } label: {
                         Text(mode.title)
@@ -593,7 +571,6 @@ struct ContentView: View {
                             )
                             .pixelShimmer(active: isForeground && isSelected)
                     }
-                    .buttonStyle(PixelBounceButtonStyle())
                 }
             }
 
@@ -622,8 +599,7 @@ struct ContentView: View {
     }
 
     private func quickRouteButton(title: String, symbol: String, target: String, isSelected: Bool, closeSheet: Bool) -> some View {
-        Button {
-            pixelFX.burst(atNormalized: CGPoint(x: 0.5, y: 0.65), style: .major)
+        PixelFXButton(fx: pixelFX, style: .major) {
             client.connect(host: target, port: Int(portInput) ?? 8765, autoListen: true)
             if closeSheet { showConnectionSheet = false }
         } label: {
@@ -639,7 +615,6 @@ struct ContentView: View {
                 )
                 .pixelShimmer(active: isForeground && isSelected)
         }
-        .buttonStyle(PixelBounceButtonStyle())
     }
 
     // MARK: - Computed Labels

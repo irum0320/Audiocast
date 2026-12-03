@@ -62,6 +62,30 @@
         else if (window.PixelFX) window.PixelFX.triggerEdgeCascade("connect");
       });
     }
+    const charBtns = document.querySelectorAll("#char-switcher .char-btn");
+    if (charBtns.length) {
+      const activeId = stage ? stage.getCharacter() : "2";
+      charBtns.forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.char === activeId);
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.char;
+          if (stage) stage.setCharacter(id);
+          charBtns.forEach((b) => b.classList.toggle("active", b.dataset.char === id));
+        });
+      });
+    }
+    const bgBtns = document.querySelectorAll("#bg-switcher .bg-btn");
+    if (bgBtns.length) {
+      const activeBg = stage ? stage.getBackground() : "1";
+      bgBtns.forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.bg === activeBg);
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.bg;
+          if (stage) stage.setBackground(id);
+          bgBtns.forEach((b) => b.classList.toggle("active", b.dataset.bg === id));
+        });
+      });
+    }
   }
 
   function send(msg) {
@@ -374,10 +398,12 @@
     };
 
     ws.onclose = () => {
+      const wasConn = wsConnected;
       wsConnected = false;
       $("conn-dot").classList.remove("connected");
       $("conn-status").textContent = "재연결 중...";
       if (stage) stage.setState({ connected: false, playing: false, level: 0 });
+      if (wasConn && window.PixelFX) window.PixelFX.triggerDisconnect();
       setTimeout(connectWs, 1500);
     };
   }
@@ -439,9 +465,11 @@
   }
 
   function stopListening() {
+    const wasListening = listening;
     listening = false;
     liveAudioLevel = 0;
     send({ type: "listen", enabled: false });
+    if (wasListening && window.PixelFX) window.PixelFX.triggerDisconnect();
     if (wsAudioSink) {
       try { wsAudioSink.pause(); } catch {}
     }
