@@ -49,6 +49,20 @@ struct ContentView: View {
             VStack(spacing: 10) {
                 topBar
 
+                // Shared fixed-height Pixel Stage (identical size in Standby & Connected — zero size jump!)
+                GoblinPixelStageView(
+                    isListening: client.isConnected && client.isListening,
+                    isPlayingMedia: client.isConnected && (client.nowPlaying?.playing ?? false),
+                    receivedKbps: client.isConnected ? client.receivedKbps : 0,
+                    isForeground: isForeground,
+                    formatBadge: client.isConnected ? stageFormatBadge : "STANDBY",
+                    sourceBadge: client.isConnected ? stageSourceBadge : "PC 대기 중",
+                    celebrationTick: pixelFX.stageCelebrationTick,
+                    onPreviewConnectFX: { pixelFX.celebrateConnection() },
+                    onPreviewDisconnectFX: { pixelFX.triggerDisconnect() }
+                )
+                .frame(height: 264)
+
                 if client.isConnected {
                     connectedBody
                 } else {
@@ -197,130 +211,102 @@ struct ContentView: View {
         return "AUDIOCAST · 오프라인"
     }
 
-    // MARK: - Connected Full-Screen Balanced Layout (Zero Dead Space)
+    // MARK: - Connected Balanced Deck (Matches Fixed-Height Pixel Stage Above!)
 
     private var connectedBody: some View {
-        VStack(spacing: 10) {
-            GoblinPixelStageView(
-                isListening: client.isListening,
-                isPlayingMedia: client.nowPlaying?.playing ?? false,
-                receivedKbps: client.receivedKbps,
-                isForeground: isForeground,
-                formatBadge: stageFormatBadge,
-                sourceBadge: stageSourceBadge,
-                celebrationTick: pixelFX.stageCelebrationTick,
-                onPreviewConnectFX: { pixelFX.celebrateConnection() },
-                onPreviewDisconnectFX: { pixelFX.triggerDisconnect() }
-            )
-            .frame(minHeight: 264, maxHeight: .infinity)
-
-            if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
-                spatialAudioNotice
-            }
-
-            VStack(spacing: 12) {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(primaryTitle)
-                            .font(PixelFont.bold(15))
-                            .foregroundColor(PixelPalette.text)
-                            .lineLimit(1)
-                        Text(primarySubtitle)
-                            .font(PixelFont.regular(11.5))
-                            .foregroundColor(PixelPalette.textMuted)
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    AudioRoutePickerView()
-                        .frame(width: 34, height: 34)
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 10) {
+                if client.isListening && client.isSpatialAudioActive && client.btProfile == .a2dpGame {
+                    spatialAudioNotice
                 }
 
-                // Transport + Listen ON/OFF (every button emits exact border shockwaves & sparks!)
-                HStack(spacing: 8) {
-                    pixelTransportButton(icon: "backward.fill", action: "prev")
-                    pixelTransportButton(icon: "playpause.fill", action: "play_pause", prominent: true)
-                    pixelTransportButton(icon: "forward.fill", action: "next")
-
-                    PixelFXButton(fx: pixelFX, style: .major) {
-                        client.toggleListening()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: client.isListening ? "stop.fill" : "play.fill")
-                                .font(.system(size: 13, weight: .bold))
-                            Text(client.isListening ? "수신 중지" : "듣기 시작")
-                                .font(PixelFont.bold(12.5))
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(primaryTitle)
+                                .font(PixelFont.bold(15))
+                                .foregroundColor(PixelPalette.text)
+                                .lineLimit(1)
+                            Text(primarySubtitle)
+                                .font(PixelFont.regular(11.5))
+                                .foregroundColor(PixelPalette.textMuted)
                                 .lineLimit(1)
                         }
-                        .foregroundColor(client.isListening ? PixelPalette.coral : PixelPalette.mint)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .pixelBox(
-                            background: client.isListening ? PixelPalette.coralBg : PixelPalette.mintBg,
-                            border: client.isListening ? PixelPalette.coral : PixelPalette.mint
-                        )
-                        .pixelShimmer(active: isForeground)
-                    }
-                }
 
-                // Single Clean PC Volume Bar
-                HStack(spacing: 10) {
-                    PixelFXButton(fx: pixelFX, style: .tap) {
-                        client.togglePCMute()
-                    } label: {
-                        Image(systemName: client.pcMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(client.pcMuted ? PixelPalette.coral : PixelPalette.gold)
-                            .frame(width: 32, height: 30)
+                        Spacer(minLength: 8)
+
+                        AudioRoutePickerView()
+                            .frame(width: 34, height: 34)
+                    }
+
+                    // Transport + Listen ON/OFF (every button emits exact border shockwaves & sparks!)
+                    HStack(spacing: 8) {
+                        pixelTransportButton(icon: "backward.fill", action: "prev")
+                        pixelTransportButton(icon: "playpause.fill", action: "play_pause", prominent: true)
+                        pixelTransportButton(icon: "forward.fill", action: "next")
+
+                        PixelFXButton(fx: pixelFX, style: .major) {
+                            client.toggleListening()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: client.isListening ? "stop.fill" : "play.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text(client.isListening ? "수신 중지" : "듣기 시작")
+                                    .font(PixelFont.bold(12.5))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(client.isListening ? PixelPalette.coral : PixelPalette.mint)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
                             .pixelBox(
-                                background: client.pcMuted ? PixelPalette.coralBg : PixelPalette.panelAlt,
-                                border: client.pcMuted ? PixelPalette.coral : PixelPalette.border
+                                background: client.isListening ? PixelPalette.coralBg : PixelPalette.mintBg,
+                                border: client.isListening ? PixelPalette.coral : PixelPalette.mint
                             )
+                            .pixelShimmer(active: isForeground)
+                        }
                     }
-                    .accessibilityLabel("PC 음소거")
 
-                    Slider(
-                        value: Binding(
-                            get: { Double(client.pcVolume) },
-                            set: { client.setPCVolume(Float($0)) }
-                        ),
-                        in: 0...1
-                    )
-                    .tint(PixelPalette.gold)
+                    // Single Clean PC Volume Bar
+                    HStack(spacing: 10) {
+                        PixelFXButton(fx: pixelFX, style: .tap) {
+                            client.togglePCMute()
+                        } label: {
+                            Image(systemName: client.pcMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(client.pcMuted ? PixelPalette.coral : PixelPalette.gold)
+                                .frame(width: 32, height: 30)
+                                .pixelBox(
+                                    background: client.pcMuted ? PixelPalette.coralBg : PixelPalette.panelAlt,
+                                    border: client.pcMuted ? PixelPalette.coral : PixelPalette.border
+                                )
+                        }
+                        .accessibilityLabel("PC 음소거")
 
-                    Text("\(Int(client.pcVolume * 100))%")
-                        .font(PixelFont.bold(11))
-                        .foregroundColor(PixelPalette.textMuted)
-                        .frame(width: 40, alignment: .trailing)
-                }
-            }
-            .padding(12)
-            .pixelBox()
+                        Slider(
+                            value: Binding(
+                                get: { Double(client.pcVolume) },
+                                set: { client.setPCVolume(Float($0)) }
+                            ),
+                            in: 0...1
+                        )
+                        .tint(PixelPalette.gold)
 
-            pixelLatencyBar
-
-            PixelFXButton(fx: pixelFX, style: .tap) {
-                showSettings = true
-            } label: {
-                HStack(spacing: 8) {
-                    if client.isListening {
-                        Text("RTT \(client.rttMs.map { "\($0)ms" } ?? "-")")
-                        Text("/")
-                        Text("BUF \(client.bufferedMs)ms")
-                        Text("/")
-                        Text("\(client.receivedKbps) kbps")
-                        Text("/")
-                        Text(activeTransportBadge)
-                    } else {
-                        Text("탭하여 앱 격리 · Hi-Res 24-bit · 블루투스 설정 열기")
+                        Text("\(Int(client.pcVolume * 100))%")
+                            .font(PixelFont.bold(11))
+                            .foregroundColor(PixelPalette.textMuted)
+                            .frame(width: 40, alignment: .trailing)
                     }
                 }
-                .font(PixelFont.regular(10.5))
-                .foregroundColor(client.isListening ? PixelPalette.mint : PixelPalette.textDim)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
+                .padding(12)
+                .pixelBox()
+
+                pixelCodecBar
+
+                pixelLatencyBar
+
+                pixelTelemetryFooter
             }
+            .padding(.bottom, 8)
         }
     }
 
@@ -329,19 +315,6 @@ struct ContentView: View {
     private var disconnectedBody: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 10) {
-                GoblinPixelStageView(
-                    isListening: false,
-                    isPlayingMedia: false,
-                    receivedKbps: 0,
-                    isForeground: isForeground,
-                    formatBadge: "STANDBY",
-                    sourceBadge: "PC 대기 중",
-                    celebrationTick: pixelFX.stageCelebrationTick,
-                    onPreviewConnectFX: { pixelFX.celebrateConnection() },
-                    onPreviewDisconnectFX: { pixelFX.triggerDisconnect() }
-                )
-                .frame(height: 256)
-
                 PixelFXButton(fx: pixelFX, style: .major) {
                     showScanner = true
                 } label: {
@@ -362,7 +335,7 @@ struct ContentView: View {
 
                 pixelLatencyBar
             }
-            .padding(.bottom, 12)
+            .padding(.bottom, 10)
         }
     }
 
@@ -549,6 +522,86 @@ struct ContentView: View {
                 )
                 .pixelShimmer(active: isForeground && prominent)
         }
+    }
+
+    private var pixelCodecBar: some View {
+        let bitrates = [64_000, 128_000, 192_000, 256_000, 320_000]
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(AudioCodec.allCases) { item in
+                    let isSelected = client.codec == item
+                    PixelFXButton(fx: pixelFX, style: .tap) {
+                        client.setCodec(item)
+                    } label: {
+                        Text(item.displayName)
+                            .font(PixelFont.bold(11))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .foregroundColor(isSelected ? PixelPalette.mint : PixelPalette.textMuted)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 32)
+                            .background(isSelected ? PixelPalette.mintBg : PixelPalette.well)
+                            .overlay(
+                                Rectangle()
+                                    .strokeBorder(isSelected ? PixelPalette.mint : PixelPalette.border, lineWidth: 1.5)
+                            )
+                            .pixelShimmer(active: isForeground && isSelected)
+                    }
+                }
+            }
+
+            if client.codec == .opus {
+                HStack(spacing: 5) {
+                    ForEach(bitrates, id: \.self) { br in
+                        let isSel = client.bitrate == br
+                        PixelFXButton(fx: pixelFX, style: .tap) {
+                            client.setBitrate(br)
+                        } label: {
+                            Text("\(br / 1000)k")
+                                .font(PixelFont.bold(10.5))
+                                .foregroundColor(isSel ? PixelPalette.gold : PixelPalette.textDim)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 26)
+                                .background(isSel ? PixelPalette.goldBg : PixelPalette.well)
+                                .overlay(
+                                    Rectangle()
+                                        .strokeBorder(isSel ? PixelPalette.gold : PixelPalette.border, lineWidth: 1.5)
+                                )
+                        }
+                    }
+                }
+            }
+        }
+        .padding(11)
+        .pixelBox()
+    }
+
+    private var pixelTelemetryFooter: some View {
+        PixelFXButton(fx: pixelFX, style: .tap) {
+            showSettings = true
+        } label: {
+            HStack(spacing: 6) {
+                telemetryCell(label: "RTT", value: client.isListening ? (client.rttMs.map { "\($0)ms" } ?? "-") : "-", tint: PixelPalette.mint)
+                telemetryCell(label: "BUF", value: client.isListening ? "\(client.bufferedMs)ms" : "-", tint: PixelPalette.cyan)
+                telemetryCell(label: "RATE", value: client.isListening ? "\(client.receivedKbps)k" : "0k", tint: PixelPalette.gold)
+                telemetryCell(label: "MODE", value: activeTransportBadge, tint: PixelPalette.lavender)
+            }
+            .padding(8)
+            .pixelBox(background: PixelPalette.well, border: PixelPalette.border)
+        }
+    }
+
+    private func telemetryCell(label: String, value: String, tint: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(label)
+                .font(PixelFont.bold(9))
+                .foregroundColor(PixelPalette.textDim)
+            Text(value)
+                .font(PixelFont.bold(11.5))
+                .foregroundColor(tint)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var pixelLatencyBar: some View {
